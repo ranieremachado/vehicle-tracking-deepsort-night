@@ -6,205 +6,234 @@ Guia para deploy do sistema de tracking no servidor de produção.
 
 - Docker instalado
 - Docker Compose instalado
-- Usuário `kb2` com acesso ao Docker
-- Diretórios NFS montados
+- Diretórios NFS montados em `/nfs/hot/`
 
 ## Instalação
 
-### 1. Clonar/Copiar Projeto
+### 1. Copiar Projeto para o Servidor
 
 ```bash
-# Como usuário kb2
-sudo su - kb2
 cd /nfs/hot/sfw/pfcontrol/automatic/
-
-# Copiar projeto (ou git clone se tiver repositório)
 cp -r /path/to/vehicle-tracking-deepsort .
 cd vehicle-tracking-deepsort
 ```
 
-### 2. Configurar Variáveis de Ambiente (Opcional)
-
-Criar arquivo `.env` se precisar customizar:
-
-```bash
-cat > .env << 'EOF'
-VIDEO_DIR=/nfs/hot/videos
-DETECTIONS_DIR=/nfs/hot/detections
-OUTPUT_DIR=/nfs/hot/output
-CONFIGS_DIR=/nfs/hot/configs
-MIN_FRAMES=5
-WATCH_INTERVAL=30
-EOF
-```
-
-### 3. Build da Imagem Docker
+### 2. Build da Imagem Docker
 
 ```bash
 docker-compose build
 ```
 
-### 4. Testar Manualmente
+### 3. Iniciar Container
 
 ```bash
-# Testar em foreground
-docker-compose up
-
-# Verificar logs
-# Ctrl+C para parar
+# Modo daemon (background)
+docker-compose up -d
 ```
 
-### 5. Instalar Service do Systemd
+Pronto! O container agora:
+- Roda continuamente em background
+- Monitora `/nfs/hot/detections/` a cada 30s
+- Processa automaticamente novos arquivos `.blobs`
+- Salva resultados em `/nfs/hot/output/`
+- Reinicia automaticamente se falhar
 
-```bash
-# Copiar unit file
-sudo cp tracking.service /etc/systemd/system/
+## Mapeamento de Volumes
 
-# Recarregar systemd
-sudo systemctl daemon-reload
+O `docker-compose.yml` já mapeia corretamente:
 
-# Habilitar para iniciar no boot
-sudo systemctl enable tracking.service
+| Host | Container | Modo |
+|------|-----------|------|
+| `/nfs/hot/videos/` | `/data/videos/` | read-only |
+| `/nfs/hot/detections/` | `/data/detections/` | read-only |
+| `/nfs/hot/output/` | `/data/output/` | read-write |
+| `/nfs/hot/configs/` | `/data/configs/` | read-only |
 
-# Iniciar serviço
-sudo systemctl start tracking.service
+**Exemplo:**
+- `/nfs/hot/videos/85/01/blob29.dav` → `/data/videos/85/01/blob29.dav`
 
-# Verificar status
-sudo systemctl status tracking.service
+## Estrutura de Diretórios Esperada
+
+```
+/nfs/hot/
+├── videos/                      # Vídeos originais
+│   ├── 85/01/blob29.dav
+│   └── ...
+├── detections/                  # Arquivos .blobs (gerados pelo YOLO)
+│   ├── blob29.blobs
+│   └── ...
+├── configs/                     # Configurações JSON (opcional)
+│   ├── blob29_config.json
+│   └── ...
+└── output/                      # Resultados do tracking
+    ├── blob29_tracks.csv        # Dados dos tracks
+    ├── blob29.json              # JSON legado
+    ├── blob29.done              # Marcador de processado
+    └── fotos/blob29/            # Snapshots
+        ├── track_0001_frame_000150_cls_4.jpg
+        └── ...
 ```
 
 ## Verificação
 
-### Ver Logs
+### Ver Logs em Tempo Real
 
 ```bash
-# Via systemd
-sudo journalctl -u tracking.service -f
-
-# Via Docker
 docker logs -f vehicle-tracking
-
-# Ambos mostram a mesma saída
 ```
 
-### Comandos Úteis
+### Status do Container
 
 ```bash
-# Status do serviço
-sudo systemctl status tracking.service
+docker ps
+```
 
-# Parar serviço
-sudo systemctl stop tracking.service
+### Estatísticas de Uso
 
-# Reiniciar serviço
-sudo systemctl restart tracking.service
-
-# Ver logs recentes
-docker logs --tail 100 vehicle-tracking
-
-# Estatísticas do container
+```bash
 docker stats vehicle-tracking
 ```
 
-## Estrutura de Diretórios
+## Comandos Úteis
 
-```
-/nfs/hot/
-├── videos/              # Vídeos originais (read-only)
-│   ├── 85/01/blob29.dav
-│   └── ...
-├── detections/          # Arquivos .blobs (read-only)
-│   ├── blob29.blobs
-│   └── ...
-├── configs/             # Configurações JSON (read-only)
-│   ├── blob29_config.json
-│   └── ...
-└── output/              # Resultados (read-write)
-    ├── blob29_tracks.csv
-    ├── blob29.json
-    ├── blob29.done
-    └── fotos/
-        └── blob29/
-            ├── track_0001_frame_000150_cls_4.jpg
-            └── ...
+```bash
+# Parar container
+docker-compose down
+
+# Reiniciar container
+docker-compose restart
+
+# Ver últimas 100 linhas de log
+docker logs --tail 100 vehicle-tracking
+
+# Reprocessar vídeo (deletar marcador)
+rm /nfs/hot/output/blob29.done
 ```
 
-## Funcionamento
+## Customização
 
-1. Container inicia e entra em loop de watch
-2. A cada 30s verifica diretório `/data/detections/` por arquivos `.blobs`
-3. Para cada `.blobs` não processado:
-   - Procura vídeo correspondente
-   - Procura config (se existir)
-   - Executa tracking
-   - Salva resultados em `/data/output/`
-   - Marca como processado (cria `.done`)
-4. Repete indefinidamente
+### Variáveis de Ambiente
+
+Criar arquivo `.env` no diretório do projeto:
+
+```bash
+# Diretórios (se diferentes do padrão)
+VIDEO_DIR=/nfs/hot/videos
+DETECTIONS_DIR=/nfs/hot/detections
+OUTPUT_DIR=/nfs/hot/output
+CONFIGS_DIR=/nfs/hot/configs
+
+# Parâmetros de processamento
+MIN_FRAMES=5              # Duração mínima do track (frames)
+WATCH_INTERVAL=30         # Intervalo de verificação (segundos)
+```
+
+Depois de editar `.env`:
+```bash
+docker-compose down
+docker-compose up -d
+```
+
+## Funcionamento Automático
+
+O container executa `auto_tracking.sh` que:
+
+1. **Loop contínuo**: Roda indefinidamente
+2. **Verifica detecções**: A cada 30s (ou `WATCH_INTERVAL`)
+3. **Procura .blobs**: Em `/data/detections/*.blobs`
+4. **Verifica se processado**: Procura `.done` ou `_tracks.csv`
+5. **Procura vídeo**: Busca `.dav`, `.mp4`, etc em `/data/videos/`
+6. **Procura config**: Busca `{nome}_config.json` (opcional)
+7. **Processa**: Executa tracking
+8. **Salva resultados**: CSV, JSON, snapshots em `/data/output/`
+9. **Marca processado**: Cria arquivo `.done`
+10. **Repete**: Volta ao passo 2
 
 ## Troubleshooting
 
-### Container não inicia
+### Container não está rodando
 
 ```bash
 # Ver logs de erro
 docker logs vehicle-tracking
 
-# Verificar se Docker está rodando
+# Verificar se Docker está ativo
 sudo systemctl status docker
-
-# Verificar se usuário kb2 está no grupo docker
-groups kb2
 ```
 
 ### Vídeo não encontrado
 
-- Verificar se vídeo está em `/nfs/hot/videos/`
-- Verificar permissões de leitura
-- Verificar se nome do arquivo .blobs corresponde ao vídeo
+O script procura vídeo com o mesmo nome do `.blobs` nas extensões:
+- `.dav`, `.DAV`
+- `.mp4`, `.MP4`
+- `.avi`, `.AVI`
+- `.mkv`, `.MKV`
+- `.mov`, `.MOV`
 
-### Tracking muito lento
+Também busca em subdiretórios (padrão `85/01/blob29.dav`).
 
-- Ajustar `MIN_FRAMES` para filtrar tracks muito curtos
-- Verificar uso de CPU: `docker stats`
-- Considerar aumentar `CPUQuota` na unit
+**Verificar:**
+- Nome do arquivo `.blobs` corresponde ao vídeo
+- Vídeo está em `/nfs/hot/videos/` ou subdiretórios
+- Permissões de leitura no arquivo
 
 ### Arquivos não são processados
 
-- Verificar se já existe `.done` ou `_tracks.csv`
-- Deletar arquivo `.done` para reprocessar
-- Verificar logs: `docker logs -f vehicle-tracking`
-
-## Desinstalação
-
 ```bash
-# Parar e desabilitar serviço
-sudo systemctl stop tracking.service
-sudo systemctl disable tracking.service
+# Ver logs em tempo real
+docker logs -f vehicle-tracking
 
-# Remover unit file
-sudo rm /etc/systemd/system/tracking.service
-sudo systemctl daemon-reload
+# Verificar se já existe marcador
+ls -la /nfs/hot/output/*.done
 
-# Parar e remover container
-docker-compose down
-
-# Remover imagem (opcional)
-docker rmi vehicle-tracking-deepsort:latest
+# Deletar marcador para reprocessar
+rm /nfs/hot/output/blob29.done
 ```
 
-## Atualização
+### Tracking muito lento
+
+Ajustar no `.env`:
+```bash
+MIN_FRAMES=10  # Aumentar para filtrar tracks curtos
+```
+
+### Verificar uso de recursos
 
 ```bash
-# Parar serviço
-sudo systemctl stop tracking.service
+# CPU e memória
+docker stats vehicle-tracking
+
+# Espaço em disco
+df -h /nfs/hot/output/
+```
+
+## Atualização do Sistema
+
+```bash
+# Parar container
+docker-compose down
 
 # Atualizar código
 cd /nfs/hot/sfw/pfcontrol/automatic/vehicle-tracking-deepsort
-git pull  # ou copiar nova versão
+# (copiar nova versão ou git pull)
 
 # Rebuild imagem
 docker-compose build
 
-# Reiniciar serviço
-sudo systemctl start tracking.service
+# Reiniciar
+docker-compose up -d
+```
+
+## Desinstalação
+
+```bash
+# Parar e remover container
+docker-compose down
+
+# Remover imagem
+docker rmi vehicle-tracking-deepsort:latest
+
+# Remover projeto
+cd ..
+rm -rf vehicle-tracking-deepsort
 ```
