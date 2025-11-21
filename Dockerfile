@@ -26,21 +26,6 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 # Copia código fonte
 COPY src/ ./src/
 COPY docs/ ./docs/
-COPY auto_tracking.sh ./
 
-# Torna script executável
-RUN chmod +x auto_tracking.sh
-
-# Cria estrutura de diretórios (mesmos caminhos do host)
-RUN mkdir -p /nfs/hot/videos /nfs/hot/detections /nfs/hot/output /nfs/hot/configs
-
-# Variáveis de ambiente (podem ser sobrescritas)
-ENV BASE_DIR=/nfs/hot
-ENV MIN_FRAMES=5
-ENV WATCH_INTERVAL=30
-
-# Entrypoint padrão: modo automático (watch)
-ENTRYPOINT ["./auto_tracking.sh"]
-
-# Modo alternativo: rodar tracking manual
-# docker run ... vehicle-tracking-deepsort python3 src/tracking_deepsort.py --help
+# Entrypoint: script de gerenciamento montado via SSHFS
+ENTRYPOINT ["/bin/bash", "/nfs/hot/sfw/pfcontrol/automatic/auto_tracking_volumetricas.sh"]

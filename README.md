@@ -9,91 +9,85 @@ Sistema de rastreamento de veículos usando algoritmo DeepSORT para processar de
 - ✅ Detecção de direção de movimento
 - ✅ Snapshot automático do melhor frame
 - ✅ Geração de JSON no formato legado
-- ✅ **Processamento automático contínuo**
 - ✅ Execução em container Docker (CPU only)
+- ✅ Gerenciado por script externo (SSHFS)
 - ✅ Otimizado para servidores sem GPU
 
-## Modos de Operação
+## Arquitetura
 
-### Modo Automático (Padrão)
-
-Container monitora diretório de detecções e processa automaticamente novos arquivos `.blobs`:
-
-```bash
-docker-compose up -d
+```
+┌─────────────────────────────────────────────────┐
+│  Host: /nfs/hot (montado via SSHFS)            │
+│  ├── sfw/pfcontrol/automatic/                  │
+│  │   └── auto_tracking_volumetricas.sh         │ ← Gerenciador
+│  ├── videos/                                    │
+│  ├── detections/                                │
+│  ├── output/                                    │
+│  └── configs/                                   │
+└─────────────────────────────────────────────────┘
+                    ↓ monta no container
+┌─────────────────────────────────────────────────┐
+│  Container: vehicle-tracking-deepsort          │
+│  - ENTRYPOINT: auto_tracking_volumetricas.sh   │
+│  - Spawna múltiplos processos Python           │
+│  - Processa .blobs em paralelo                 │
+└─────────────────────────────────────────────────┘
 ```
 
-O container:
-1. Verifica `/nfs/hot/detections/` a cada 30s
-2. Processa arquivos `.blobs` não processados
-3. Salva resultados em `/nfs/hot/output/`
-4. Marca como processado (`.done`)
-5. Continua rodando indefinidamente
-
-### Modo Manual
-
-Processar um vídeo específico:
-
-```bash
-docker run --rm \
-  -v /nfs/hot:/nfs/hot \
-  vehicle-tracking-deepsort:latest \
-  python3 src/tracking_deepsort.py \
-  --detections /nfs/hot/detections/video.blobs \
-  --video-source /nfs/hot/videos/video.dav \
-  --save-snapshots
-```
+**Fluxo:**
+1. Container inicia e executa `/nfs/hot/sfw/pfcontrol/automatic/auto_tracking_volumetricas.sh`
+2. Script gerencia processamento (spawna múltiplos processos Python)
+3. Cada processo executa: `python3 /app/src/tracking_deepsort.py --detections ... --video-source ...`
 
 ## Instalação
 
 ### 1. Build da Imagem
 
 ```bash
+cd /nfs/hot/sfw/pfcontrol/automatic/vehicle-tracking-deepsort
 docker-compose build
 ```
 
-### 2. Configurar Volumes (Opcional)
-
-Por padrão mapeia `/nfs/hot` do host para `/nfs/hot` no container (mesmos caminhos).
-
-Para customizar, criar `.env`:
+### 2. Iniciar Container
 
 ```bash
-BASE_DIR=/nfs/hot  # Diretório base
-```
-
-### 3. Iniciar Container
-
-```bash
-# Modo daemon (background)
 docker-compose up -d
-
-# Ver logs
-docker-compose logs -f
 ```
 
-### 4. Instalar como Serviço (Opcional)
+O container:
+- Monta `/nfs/hot` com os mesmos caminhos
+- Executa `auto_tracking_volumetricas.sh` (seu script de gerenciamento)
+- Roda continuamente até ser parado
+
+## Uso Manual (Processar 1 arquivo)
+
+Se precisar processar um arquivo manualmente:
 
 ```bash
-sudo cp tracking.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable tracking.service
-sudo systemctl start tracking.service
+docker run --rm \
+  -v /nfs/hot:/nfs/hot \
+  vehicle-tracking-deepsort:latest \
+  python3 /app/src/tracking_deepsort.py \
+  --detections /nfs/hot/detections/blob29.blobs \
+  --video-source /nfs/hot/videos/85/01/blob29.dav \
+  --config /nfs/hot/configs/blob29_config.json \
+  --save-snapshots \
+  --min-frames 5
 ```
 
-Ver [INSTALL.md](INSTALL.md) para instruções completas.
+## Parâmetros do Tracking
 
-## Configuração
+| Parâmetro | Descrição | Obrigatório |
+|-----------|-----------|-------------|
+| `--detections` | Arquivo .blobs com detecções | Sim |
+| `--video-source` | Vídeo original (para snapshots) | Sim (se --save-snapshots) |
+| `--config` | Arquivo JSON de configuração | Não |
+| `--min-frames` | Duração mínima do track | Não (padrão: 3) |
+| `--save-snapshots` | Salvar imagens dos tracks | Não |
+| `--direction-filter` | Filtrar por direção (both/left-to-right/right-to-left) | Não |
+| `--roi-polygon` | Polígono ROI como JSON | Não |
 
-### Variáveis de Ambiente
-
-| Variável | Descrição | Padrão |
-|----------|-----------|--------|
-| `BASE_DIR` | Diretório base (espera /videos, /detections, /output, /configs) | `/nfs/hot` |
-| `MIN_FRAMES` | Duração mínima do track | `5` |
-| `WATCH_INTERVAL` | Intervalo de verificação (segundos) | `30` |
-
-### Arquivo de Configuração
+## Arquivo de Configuração
 
 Exemplo `{video_name}_config.json`:
 
@@ -116,21 +110,27 @@ Exemplo `{video_name}_config.json`:
 
 ```
 /nfs/hot/
-├── videos/              # Vídeos originais (ro)
-├── detections/          # Arquivos .blobs (ro)
-├── configs/             # Configs JSON (ro)
-└── output/              # Resultados (rw)
-    ├── {video}_tracks.csv
-    ├── {video}.json
-    ├── {video}.done
-    └── fotos/{video}/
+├── sfw/pfcontrol/automatic/
+│   ├── auto_tracking_volumetricas.sh  # Seu script gerenciador
+│   └── vehicle-tracking-deepsort/     # Este projeto
+├── videos/                             # Vídeos originais
+│   └── 85/01/blob29.dav
+├── detections/                         # Arquivos .blobs
+│   └── blob29.blobs
+├── configs/                            # Configs JSON
+│   └── blob29_config.json
+└── output/                             # Resultados
+    ├── blob29_tracks.csv
+    ├── blob29.json
+    ├── blob29.done
+    └── fotos/blob29/
         └── track_*.jpg
 ```
 
 ## Saídas
 
 ### 1. Arquivo CSV
-`{video}_tracks.csv` com informações de cada track:
+`{video}_tracks.csv`:
 ```csv
 track_id,class_id,best_frame,bbox_left,bbox_top,bbox_width,bbox_height,confidence,direction,duration_frames,first_frame,last_frame
 ```
@@ -164,69 +164,47 @@ docker-compose down
 
 # Reiniciar container
 docker-compose restart
-
-# Reprocessar vídeo (deletar .done)
-rm /nfs/hot/output/blob29.done
-```
-
-## Monitoramento
-
-### Via Systemd
-
-```bash
-sudo systemctl status tracking.service
-sudo journalctl -u tracking.service -f
-```
-
-### Via Docker
-
-```bash
-docker logs --tail 100 vehicle-tracking
-docker stats vehicle-tracking
 ```
 
 ## Troubleshooting
 
-### Arquivos não processados
-- Verificar se vídeo existe em `VIDEO_DIR`
-- Verificar extensão do vídeo (.dav, .mp4, etc)
-- Verificar permissões de leitura/escrita
-- Ver logs: `docker logs vehicle-tracking`
+### Container não inicia
 
-### Container parou
 ```bash
-# Ver motivo
+# Ver logs de erro
 docker logs vehicle-tracking
 
-# Reiniciar
-docker-compose restart
+# Verificar se /nfs/hot está montado
+ls /nfs/hot/sfw/pfcontrol/automatic/
+
+# Verificar se script existe
+ls -la /nfs/hot/sfw/pfcontrol/automatic/auto_tracking_volumetricas.sh
 ```
 
-### Reprocessar vídeo
+### Script não tem permissão
+
 ```bash
-# Deletar marcador
-rm /nfs/hot/output/{video}.done
-
-# Container reprocessará no próximo ciclo
+# Dar permissão de execução
+chmod +x /nfs/hot/sfw/pfcontrol/automatic/auto_tracking_volumetricas.sh
 ```
 
-Ver [INSTALL.md](INSTALL.md) para troubleshooting completo.
+### Caminhos não encontrados
+
+- Verificar se `/nfs/hot` está montado corretamente via SSHFS
+- Todos os caminhos dentro do container são idênticos ao host
+- Ex: `/nfs/hot/videos/blob29.dav` no host = `/nfs/hot/videos/blob29.dav` no container
 
 ## Desenvolvimento
 
-Para rodar sem Docker:
+Para testar localmente sem Docker:
 
 ```bash
 pip install -r requirements.txt
 
-# Modo manual
 python src/tracking_deepsort.py \
-  --detections video.blobs \
-  --video-source video.dav \
+  --detections /nfs/hot/detections/video.blobs \
+  --video-source /nfs/hot/videos/video.dav \
   --save-snapshots
-
-# Modo automático
-./auto_tracking.sh
 ```
 
 ## Documentação Técnica
