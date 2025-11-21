@@ -7,9 +7,7 @@ services:
     container_name: vehicle-tracking
     restart: unless-stopped
     volumes:
-      # Monta /nfs/hot (inclui vídeos, detections, scripts, etc)
       - /nfs/hot:/nfs/hot
-    # Logs via docker logs
     logging:
       driver: "json-file"
       options:
