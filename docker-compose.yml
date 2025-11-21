@@ -5,16 +5,20 @@ services:
     build: .
     image: vehicle-tracking-deepsort:latest
     container_name: vehicle-tracking
+    restart: unless-stopped
     volumes:
       # Monta diretórios de dados
-      - ${VIDEO_DIR:-/Users/rsm/dba}:/data/videos:ro
-      - ${DETECTIONS_DIR:-./detections}:/data/detections:ro
-      - ${OUTPUT_DIR:-./output}:/data/output
-      - ${CONFIGS_DIR:-./configs}:/data/configs
-    # Exemplo de comando (sobrescreve CMD do Dockerfile)
-    command: >
-      --detections /data/detections/video.blobs
-      --video-source /data/videos/video.dav
-      --config /data/configs/video_config.json
-      --save-snapshots
-      --min-frames 5
+      - ${VIDEO_DIR:-/nfs/hot/videos}:/data/videos:ro
+      - ${DETECTIONS_DIR:-/nfs/hot/detections}:/data/detections:ro
+      - ${OUTPUT_DIR:-/nfs/hot/output}:/data/output
+      - ${CONFIGS_DIR:-/nfs/hot/configs}:/data/configs:ro
+    environment:
+      # Configurações de processamento
+      - MIN_FRAMES=${MIN_FRAMES:-5}
+      - WATCH_INTERVAL=${WATCH_INTERVAL:-30}
+    # Logs via docker logs
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"

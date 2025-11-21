@@ -9,90 +9,104 @@ Sistema de rastreamento de veículos usando algoritmo DeepSORT para processar de
 - ✅ Detecção de direção de movimento
 - ✅ Snapshot automático do melhor frame
 - ✅ Geração de JSON no formato legado
+- ✅ **Processamento automático contínuo**
 - ✅ Execução em container Docker (CPU only)
 - ✅ Otimizado para servidores sem GPU
 
-## Requisitos
+## Modos de Operação
 
-- Docker
-- Docker Compose
-- Arquivo `.blobs` com detecções (gerado pelo YOLOv5)
+### Modo Automático (Padrão)
 
-## Instalação
-
-### 1. Build da Imagem Docker
+Container monitora diretório de detecções e processa automaticamente novos arquivos `.blobs`:
 
 ```bash
-docker-compose build
+docker-compose up -d
 ```
 
-ou
+O container:
+1. Verifica `/data/detections/` a cada 30s
+2. Processa arquivos `.blobs` não processados
+3. Salva resultados em `/data/output/`
+4. Marca como processado (`.done`)
+5. Continua rodando indefinidamente
 
-```bash
-docker build -t vehicle-tracking-deepsort:latest .
-```
+### Modo Manual
 
-## Uso
-
-### Via Docker Compose
-
-Edite as variáveis de ambiente no `docker-compose.yml` ou crie um arquivo `.env`:
-
-```bash
-VIDEO_DIR=/caminho/para/videos
-DETECTIONS_DIR=/caminho/para/detections
-OUTPUT_DIR=/caminho/para/output
-CONFIGS_DIR=/caminho/para/configs
-```
-
-Execute:
-
-```bash
-docker-compose run --rm tracking \
-  --detections /data/detections/video.blobs \
-  --video-source /data/videos/video.dav \
-  --config /data/configs/video_config.json \
-  --save-snapshots \
-  --min-frames 5
-```
-
-### Via Docker Run
+Processar um vídeo específico:
 
 ```bash
 docker run --rm \
   -v /caminho/videos:/data/videos:ro \
   -v /caminho/detections:/data/detections:ro \
   -v /caminho/output:/data/output \
-  -v /caminho/configs:/data/configs \
   vehicle-tracking-deepsort:latest \
+  python3 src/tracking_deepsort.py \
   --detections /data/detections/video.blobs \
   --video-source /data/videos/video.dav \
-  --config /data/configs/video_config.json \
-  --save-snapshots \
-  --min-frames 5
+  --save-snapshots
 ```
 
-## Parâmetros
+## Instalação
 
-| Parâmetro | Descrição | Obrigatório |
-|-----------|-----------|-------------|
-| `--detections` | Arquivo .blobs com detecções | Sim |
-| `--video-source` | Vídeo original (para snapshots) | Sim (se --save-snapshots) |
-| `--config` | Arquivo JSON de configuração | Não |
-| `--min-frames` | Duração mínima do track | Não (padrão: 3) |
-| `--save-snapshots` | Salvar imagens dos tracks | Não |
-| `--direction-filter` | Filtrar por direção (both/left-to-right/right-to-left) | Não |
-| `--margin` | Margem padrão em pixels | Não (padrão: 100) |
-| `--roi-polygon` | Polígono ROI como JSON | Não |
+### 1. Build da Imagem
 
-## Arquivo de Configuração
+```bash
+docker-compose build
+```
 
-Exemplo de `video_config.json`:
+### 2. Configurar Volumes
+
+Editar `.env` ou `docker-compose.yml`:
+
+```bash
+VIDEO_DIR=/nfs/hot/videos
+DETECTIONS_DIR=/nfs/hot/detections
+OUTPUT_DIR=/nfs/hot/output
+CONFIGS_DIR=/nfs/hot/configs
+```
+
+### 3. Iniciar Container
+
+```bash
+# Modo daemon (background)
+docker-compose up -d
+
+# Ver logs
+docker-compose logs -f
+```
+
+### 4. Instalar como Serviço (Opcional)
+
+```bash
+sudo cp tracking.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable tracking.service
+sudo systemctl start tracking.service
+```
+
+Ver [INSTALL.md](INSTALL.md) para instruções completas.
+
+## Configuração
+
+### Variáveis de Ambiente
+
+| Variável | Descrição | Padrão |
+|----------|-----------|--------|
+| `VIDEO_DIR` | Diretório com vídeos | `/nfs/hot/videos` |
+| `DETECTIONS_DIR` | Diretório com .blobs | `/nfs/hot/detections` |
+| `OUTPUT_DIR` | Diretório de saída | `/nfs/hot/output` |
+| `CONFIGS_DIR` | Diretório com configs | `/nfs/hot/configs` |
+| `MIN_FRAMES` | Duração mínima do track | `5` |
+| `WATCH_INTERVAL` | Intervalo de verificação (segundos) | `30` |
+
+### Arquivo de Configuração
+
+Exemplo `{video_name}_config.json`:
 
 ```json
 {
-  "video_file": "video.dav",
-  "video_path": "85/01/video.dav",
+  "video_file": "blob29.dav",
+  "video_path": "85/01/blob29.dav",
   "frame_width": 704,
   "frame_height": 576,
   "roi_polygon": [[100, 200], [600, 200], [600, 400], [100, 400]],
@@ -104,59 +118,127 @@ Exemplo de `video_config.json`:
 }
 ```
 
+## Estrutura de Dados
+
+```
+/nfs/hot/
+├── videos/              # Vídeos originais (ro)
+├── detections/          # Arquivos .blobs (ro)
+├── configs/             # Configs JSON (ro)
+└── output/              # Resultados (rw)
+    ├── {video}_tracks.csv
+    ├── {video}.json
+    ├── {video}.done
+    └── fotos/{video}/
+        └── track_*.jpg
+```
+
 ## Saídas
 
 ### 1. Arquivo CSV
-`video_tracks.csv` com informações de cada track:
-- track_id, class_id, best_frame, bbox, confidence, direction, duração
+`{video}_tracks.csv` com informações de cada track:
+```csv
+track_id,class_id,best_frame,bbox_left,bbox_top,bbox_width,bbox_height,confidence,direction,duration_frames,first_frame,last_frame
+```
 
 ### 2. Snapshots
-Salvos em `{video_dir}/fotos/{video_name}/`:
-- `track_0001_frame_000150_cls_4.jpg`
+Salvos em `fotos/{video}/`:
+```
+track_0001_frame_000150_cls_4.jpg
+```
 
 ### 3. JSON Legado
-`{video_name}.json` compatível com sistema legado
+`{video}.json` compatível com sistema existente
 
-## Exemplo Completo
+### 4. Arquivo de Controle
+`{video}.done` marca processamento concluído
+
+## Comandos Úteis
 
 ```bash
-# 1. Build da imagem
-docker-compose build
+# Ver logs em tempo real
+docker logs -f vehicle-tracking
 
-# 2. Processar vídeo
-docker-compose run --rm tracking \
-  --detections /data/detections/blob29.blobs \
-  --video-source /data/videos/85/01/blob29.dav \
-  --config /data/configs/blob29_config.json \
-  --save-snapshots \
-  --min-frames 5 \
-  --direction-filter both
+# Status do container
+docker ps
 
-# 3. Resultados em /data/output/
+# Estatísticas de uso
+docker stats vehicle-tracking
+
+# Parar container
+docker-compose down
+
+# Reiniciar container
+docker-compose restart
+
+# Reprocessar vídeo (deletar .done)
+rm /nfs/hot/output/blob29.done
 ```
+
+## Monitoramento
+
+### Via Systemd
+
+```bash
+sudo systemctl status tracking.service
+sudo journalctl -u tracking.service -f
+```
+
+### Via Docker
+
+```bash
+docker logs --tail 100 vehicle-tracking
+docker stats vehicle-tracking
+```
+
+## Troubleshooting
+
+### Arquivos não processados
+- Verificar se vídeo existe em `VIDEO_DIR`
+- Verificar extensão do vídeo (.dav, .mp4, etc)
+- Verificar permissões de leitura/escrita
+- Ver logs: `docker logs vehicle-tracking`
+
+### Container parou
+```bash
+# Ver motivo
+docker logs vehicle-tracking
+
+# Reiniciar
+docker-compose restart
+```
+
+### Reprocessar vídeo
+```bash
+# Deletar marcador
+rm /nfs/hot/output/{video}.done
+
+# Container reprocessará no próximo ciclo
+```
+
+Ver [INSTALL.md](INSTALL.md) para troubleshooting completo.
 
 ## Desenvolvimento
 
 Para rodar sem Docker:
 
 ```bash
-# Instalar dependências
 pip install -r requirements.txt
 
-# Executar
+# Modo manual
 python src/tracking_deepsort.py \
   --detections video.blobs \
   --video-source video.dav \
   --save-snapshots
+
+# Modo automático
+./auto_tracking.sh
 ```
 
 ## Documentação Técnica
 
-Veja [docs/TRACKING_SYSTEM.md](docs/TRACKING_SYSTEM.md) para detalhes sobre:
-- Arquitetura do sistema
-- Algoritmos de tracking
-- Re-identificação após oclusão
-- Troubleshooting
+- [TRACKING_SYSTEM.md](docs/TRACKING_SYSTEM.md) - Arquitetura e algoritmos
+- [INSTALL.md](INSTALL.md) - Guia de instalação no servidor
 
 ## Autor
 

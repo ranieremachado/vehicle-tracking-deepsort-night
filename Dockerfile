@@ -26,6 +26,10 @@ RUN pip3 install --no-cache-dir -r requirements.txt
 # Copia código fonte
 COPY src/ ./src/
 COPY docs/ ./docs/
+COPY auto_tracking.sh ./
+
+# Torna script executável
+RUN chmod +x auto_tracking.sh
 
 # Cria diretórios para dados
 RUN mkdir -p /data/videos /data/detections /data/output /data/configs
@@ -33,8 +37,12 @@ RUN mkdir -p /data/videos /data/detections /data/output /data/configs
 # Define volumes para dados externos
 VOLUME ["/data/videos", "/data/detections", "/data/output", "/data/configs"]
 
-# Define entrypoint
-ENTRYPOINT ["python3", "src/tracking_deepsort.py"]
+# Variáveis de ambiente (podem ser sobrescritas)
+ENV MIN_FRAMES=5
+ENV WATCH_INTERVAL=30
 
-# Comando padrão (pode ser sobrescrito)
-CMD ["--help"]
+# Entrypoint padrão: modo automático (watch)
+ENTRYPOINT ["./auto_tracking.sh"]
+
+# Modo alternativo: rodar tracking manual
+# docker run ... vehicle-tracking-deepsort python3 src/tracking_deepsort.py --help
