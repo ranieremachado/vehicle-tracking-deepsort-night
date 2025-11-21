@@ -1,4 +1,4 @@
-# Imagem base leve - tracking não precisa de GPU
+# Imagem base leve - tracking não precisa de GPU nem PyTorch
 FROM python:3.10-slim
 
 # Evita prompts interativos durante instalação
@@ -20,9 +20,8 @@ WORKDIR /app
 # Copia requirements primeiro (cache Docker)
 COPY requirements.txt .
 
-# Instala dependências Python (versão CPU do PyTorch)
-RUN pip3 install --no-cache-dir torch torchvision --index-url https://download.pytorch.org/whl/cpu && \
-    pip3 install --no-cache-dir -r requirements.txt
+# Instala dependências Python
+RUN pip3 install --no-cache-dir -r requirements.txt
 
 # Copia código fonte
 COPY src/ ./src/
