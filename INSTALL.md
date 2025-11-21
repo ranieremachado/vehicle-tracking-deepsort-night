@@ -142,12 +142,12 @@ O container executa `auto_tracking.sh` que:
 
 1. **Loop contínuo**: Roda indefinidamente
 2. **Verifica detecções**: A cada 30s (ou `WATCH_INTERVAL`)
-3. **Procura .blobs**: Em `/data/detections/*.blobs`
+3. **Procura .blobs**: Em `/nfs/hot/detections/*.blobs`
 4. **Verifica se processado**: Procura `.done` ou `_tracks.csv`
-5. **Procura vídeo**: Busca `.dav`, `.mp4`, etc em `/data/videos/`
+5. **Procura vídeo**: Busca `.dav`, `.mp4`, etc em `/nfs/hot/videos/`
 6. **Procura config**: Busca `{nome}_config.json` (opcional)
 7. **Processa**: Executa tracking
-8. **Salva resultados**: CSV, JSON, snapshots em `/data/output/`
+8. **Salva resultados**: CSV, JSON, snapshots em `/nfs/hot/output/`
 9. **Marca processado**: Cria arquivo `.done`
 10. **Repete**: Volta ao passo 2
 

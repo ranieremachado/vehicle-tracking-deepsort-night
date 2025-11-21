@@ -24,9 +24,9 @@ docker-compose up -d
 ```
 
 O container:
-1. Verifica `/data/detections/` a cada 30s
+1. Verifica `/nfs/hot/detections/` a cada 30s
 2. Processa arquivos `.blobs` não processados
-3. Salva resultados em `/data/output/`
+3. Salva resultados em `/nfs/hot/output/`
 4. Marca como processado (`.done`)
 5. Continua rodando indefinidamente
 
