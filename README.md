@@ -36,13 +36,11 @@ Processar um vídeo específico:
 
 ```bash
 docker run --rm \
-  -v /caminho/videos:/data/videos:ro \
-  -v /caminho/detections:/data/detections:ro \
-  -v /caminho/output:/data/output \
+  -v /nfs/hot:/nfs/hot \
   vehicle-tracking-deepsort:latest \
   python3 src/tracking_deepsort.py \
-  --detections /data/detections/video.blobs \
-  --video-source /data/videos/video.dav \
+  --detections /nfs/hot/detections/video.blobs \
+  --video-source /nfs/hot/videos/video.dav \
   --save-snapshots
 ```
 
@@ -54,15 +52,14 @@ docker run --rm \
 docker-compose build
 ```
 
-### 2. Configurar Volumes
+### 2. Configurar Volumes (Opcional)
 
-Editar `.env` ou `docker-compose.yml`:
+Por padrão mapeia `/nfs/hot` do host para `/nfs/hot` no container (mesmos caminhos).
+
+Para customizar, criar `.env`:
 
 ```bash
-VIDEO_DIR=/nfs/hot/videos
-DETECTIONS_DIR=/nfs/hot/detections
-OUTPUT_DIR=/nfs/hot/output
-CONFIGS_DIR=/nfs/hot/configs
+BASE_DIR=/nfs/hot  # Diretório base
 ```
 
 ### 3. Iniciar Container
@@ -92,10 +89,7 @@ Ver [INSTALL.md](INSTALL.md) para instruções completas.
 
 | Variável | Descrição | Padrão |
 |----------|-----------|--------|
-| `VIDEO_DIR` | Diretório com vídeos | `/nfs/hot/videos` |
-| `DETECTIONS_DIR` | Diretório com .blobs | `/nfs/hot/detections` |
-| `OUTPUT_DIR` | Diretório de saída | `/nfs/hot/output` |
-| `CONFIGS_DIR` | Diretório com configs | `/nfs/hot/configs` |
+| `BASE_DIR` | Diretório base (espera /videos, /detections, /output, /configs) | `/nfs/hot` |
 | `MIN_FRAMES` | Duração mínima do track | `5` |
 | `WATCH_INTERVAL` | Intervalo de verificação (segundos) | `30` |
 

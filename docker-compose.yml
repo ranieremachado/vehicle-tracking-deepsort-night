@@ -7,13 +7,11 @@ services:
     container_name: vehicle-tracking
     restart: unless-stopped
     volumes:
-      # Monta diretórios de dados
-      - ${VIDEO_DIR:-/nfs/hot/videos}:/data/videos:ro
-      - ${DETECTIONS_DIR:-/nfs/hot/detections}:/data/detections:ro
-      - ${OUTPUT_DIR:-/nfs/hot/output}:/data/output
-      - ${CONFIGS_DIR:-/nfs/hot/configs}:/data/configs:ro
+      # Monta com os mesmos caminhos do host
+      - /nfs/hot:/nfs/hot
     environment:
       # Configurações de processamento
+      - BASE_DIR=${BASE_DIR:-/nfs/hot}
       - MIN_FRAMES=${MIN_FRAMES:-5}
       - WATCH_INTERVAL=${WATCH_INTERVAL:-30}
     # Logs via docker logs

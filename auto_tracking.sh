@@ -6,11 +6,12 @@
 
 set -e
 
-# Diretórios (montados via volumes do Docker)
-DETECTIONS_DIR="/data/detections"
-VIDEOS_DIR="/data/videos"
-OUTPUT_DIR="/data/output"
-CONFIGS_DIR="/data/configs"
+# Diretório base (mesmo caminho do host)
+BASE_DIR="${BASE_DIR:-/nfs/hot}"
+DETECTIONS_DIR="${BASE_DIR}/detections"
+VIDEOS_DIR="${BASE_DIR}/videos"
+OUTPUT_DIR="${BASE_DIR}/output"
+CONFIGS_DIR="${BASE_DIR}/configs"
 
 # Configurações
 MIN_FRAMES="${MIN_FRAMES:-5}"
@@ -22,6 +23,7 @@ log() {
 }
 
 log "=== Iniciando sistema de tracking automático ==="
+log "Base: ${BASE_DIR}"
 log "Detections: ${DETECTIONS_DIR}"
 log "Videos: ${VIDEOS_DIR}"
 log "Output: ${OUTPUT_DIR}"
@@ -37,7 +39,7 @@ process_video() {
 
     log ">>> Processando: ${basename}"
 
-    # Monta comando
+    # Monta comando (caminhos absolutos reais)
     python3 src/tracking_deepsort.py \
         --detections "${blobs_file}" \
         --video-source "${video_file}" \
@@ -111,7 +113,7 @@ while true; do
             config_path="${CONFIGS_DIR}/${basename}_config.json"
         fi
 
-        # Processa vídeo
+        # Processa vídeo (usa caminhos absolutos reais)
         if process_video "${blobs_path}" "${video_path}" "${config_path}" "${basename}"; then
             processed=$((processed + 1))
         fi

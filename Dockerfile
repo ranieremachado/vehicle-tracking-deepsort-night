@@ -31,13 +31,11 @@ COPY auto_tracking.sh ./
 # Torna script executável
 RUN chmod +x auto_tracking.sh
 
-# Cria diretórios para dados
-RUN mkdir -p /data/videos /data/detections /data/output /data/configs
-
-# Define volumes para dados externos
-VOLUME ["/data/videos", "/data/detections", "/data/output", "/data/configs"]
+# Cria estrutura de diretórios (mesmos caminhos do host)
+RUN mkdir -p /nfs/hot/videos /nfs/hot/detections /nfs/hot/output /nfs/hot/configs
 
 # Variáveis de ambiente (podem ser sobrescritas)
+ENV BASE_DIR=/nfs/hot
 ENV MIN_FRAMES=5
 ENV WATCH_INTERVAL=30
 

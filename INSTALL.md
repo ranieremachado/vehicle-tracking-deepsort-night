@@ -40,17 +40,16 @@ Pronto! O container agora:
 
 ## Mapeamento de Volumes
 
-O `docker-compose.yml` já mapeia corretamente:
+O `docker-compose.yml` mapeia `/nfs/hot` com o **mesmo caminho** dentro do container:
 
-| Host | Container | Modo |
-|------|-----------|------|
-| `/nfs/hot/videos/` | `/data/videos/` | read-only |
-| `/nfs/hot/detections/` | `/data/detections/` | read-only |
-| `/nfs/hot/output/` | `/data/output/` | read-write |
-| `/nfs/hot/configs/` | `/data/configs/` | read-only |
+| Host (servidor) | Container | Modo |
+|-----------------|-----------|------|
+| `/nfs/hot/videos/85/01/blob29.dav` | `/nfs/hot/videos/85/01/blob29.dav` | read-write |
+| `/nfs/hot/detections/blob29.blobs` | `/nfs/hot/detections/blob29.blobs` | read-write |
+| `/nfs/hot/output/` | `/nfs/hot/output/` | read-write |
+| `/nfs/hot/configs/blob29_config.json` | `/nfs/hot/configs/blob29_config.json` | read-write |
 
-**Exemplo:**
-- `/nfs/hot/videos/85/01/blob29.dav` → `/data/videos/85/01/blob29.dav`
+**Vantagem:** Caminhos idênticos facilitam debug e não precisam conversão.
 
 ## Estrutura de Diretórios Esperada
 
@@ -117,16 +116,19 @@ rm /nfs/hot/output/blob29.done
 Criar arquivo `.env` no diretório do projeto:
 
 ```bash
-# Diretórios (se diferentes do padrão)
-VIDEO_DIR=/nfs/hot/videos
-DETECTIONS_DIR=/nfs/hot/detections
-OUTPUT_DIR=/nfs/hot/output
-CONFIGS_DIR=/nfs/hot/configs
+# Diretório base (se diferente do padrão)
+BASE_DIR=/nfs/hot
 
 # Parâmetros de processamento
 MIN_FRAMES=5              # Duração mínima do track (frames)
 WATCH_INTERVAL=30         # Intervalo de verificação (segundos)
 ```
+
+O script espera esta estrutura dentro de `BASE_DIR`:
+- `${BASE_DIR}/videos/` - vídeos originais
+- `${BASE_DIR}/detections/` - arquivos .blobs
+- `${BASE_DIR}/output/` - resultados
+- `${BASE_DIR}/configs/` - configurações JSON
 
 Depois de editar `.env`:
 ```bash
