@@ -1,0 +1,20 @@
+version: '3.8'
+
+services:
+  tracking:
+    build: .
+    image: vehicle-tracking-deepsort:latest
+    container_name: vehicle-tracking
+    volumes:
+      # Monta diretórios de dados
+      - ${VIDEO_DIR:-/Users/rsm/dba}:/data/videos:ro
+      - ${DETECTIONS_DIR:-./detections}:/data/detections:ro
+      - ${OUTPUT_DIR:-./output}:/data/output
+      - ${CONFIGS_DIR:-./configs}:/data/configs
+    # Exemplo de comando (sobrescreve CMD do Dockerfile)
+    command: >
+      --detections /data/detections/video.blobs
+      --video-source /data/videos/video.dav
+      --config /data/configs/video_config.json
+      --save-snapshots
+      --min-frames 5

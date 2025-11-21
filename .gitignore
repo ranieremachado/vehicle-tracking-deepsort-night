@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+*.egg-info/
+dist/
+build/
+
+# IDEs
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Dados
+/data/
+/output/
+/detections/
+/configs/*.json
+*.blobs
+*.csv
+
+# Videos e imagens
+*.mp4
+*.avi
+*.dav
+*.mkv
+*.mov
+*.jpg
+*.jpeg
+*.png
+fotos/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Docker
+.dockerignore
