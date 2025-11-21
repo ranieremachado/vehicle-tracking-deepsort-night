@@ -65,7 +65,13 @@ process_video() {
 # Loop principal - processa arquivos continuamente
 log "Iniciando modo watch..."
 
+# Timeout para locks órfãos (em segundos)
+LOCK_TIMEOUT=3600  # 1 hora
+
 while true; do
+    # Limpa locks órfãos (mais antigos que LOCK_TIMEOUT)
+    find "${OUTPUT_DIR}" -maxdepth 1 -name "*.lock" -type d -mmin +$((LOCK_TIMEOUT / 60)) -exec rmdir {} \; 2>/dev/null || true
+
     # Procura por arquivos .blobs não processados
     processed=0
 
@@ -81,7 +87,17 @@ while true; do
             continue  # Já processado
         fi
 
-        log "Encontrado arquivo não processado: ${basename}"
+        # Tenta adquirir lock (mkdir é atômico)
+        lock_dir="${OUTPUT_DIR}/${basename}.lock"
+        if ! mkdir "${lock_dir}" 2>/dev/null; then
+            # Outra instância já está processando este arquivo
+            continue
+        fi
+
+        # Garantir limpeza do lock em caso de erro
+        trap "rmdir '${lock_dir}' 2>/dev/null || true" EXIT INT TERM
+
+        log "Encontrado arquivo não processado: ${basename} (lock adquirido)"
 
         # Procura vídeo correspondente
         video_path=""
@@ -117,6 +133,9 @@ while true; do
         if process_video "${blobs_path}" "${video_path}" "${config_path}" "${basename}"; then
             processed=$((processed + 1))
         fi
+
+        # Libera lock (sucesso ou falha)
+        rmdir "${lock_dir}" 2>/dev/null || true
     done
 
     if [ $processed -eq 0 ]; then

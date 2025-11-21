@@ -24,11 +24,30 @@ docker-compose up -d
 ```
 
 O container:
-1. Verifica `/data/detections/` a cada 30s
+1. Verifica `/nfs/hot/detections/` a cada 30s
 2. Processa arquivos `.blobs` não processados
-3. Salva resultados em `/data/output/`
+3. Salva resultados em `/nfs/hot/output/`
 4. Marca como processado (`.done`)
 5. Continua rodando indefinidamente
+
+### Modo Paralelo (Múltiplas Instâncias)
+
+**SEGURO** rodar múltiplas instâncias na mesma máquina. O sistema usa **file locking atômico** para evitar processamento duplicado:
+
+```bash
+# Rodar 4 instâncias em paralelo
+docker-compose -f docker-compose.multi.yml up -d
+
+# Ou escalar dinamicamente
+docker-compose up -d --scale tracking=4
+```
+
+**Como funciona:**
+- Cada instância tenta adquirir lock (usando `mkdir` atômico)
+- Se conseguir lock → processa o arquivo
+- Se falhar → outra instância já está processando
+- Lock é liberado automaticamente ao fim (sucesso ou erro)
+- Locks órfãos (>1h) são limpos automaticamente
 
 ### Modo Manual
 
