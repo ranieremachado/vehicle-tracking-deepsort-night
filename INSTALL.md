@@ -141,67 +141,15 @@ docker-compose up -d
 O container executa `auto_tracking.sh` que:
 
 1. **Loop contínuo**: Roda indefinidamente
-2. **Limpa locks órfãos**: Remove locks com >1h (de crashes)
-3. **Verifica detecções**: A cada 30s (ou `WATCH_INTERVAL`)
-4. **Procura .blobs**: Em `/nfs/hot/detections/*.blobs`
-5. **Verifica se processado**: Procura `.done` ou `_tracks.csv`
-6. **Tenta lock**: `mkdir {arquivo}.lock` (atômico, seguro para múltiplas instâncias)
-7. **Se lock falhou**: Outra instância já processando, pula
-8. **Se lock OK**: Continua processamento
-9. **Procura vídeo**: Busca `.dav`, `.mp4`, etc em `/nfs/hot/videos/`
-10. **Procura config**: Busca `{nome}_config.json` (opcional)
-11. **Processa**: Executa tracking
-12. **Salva resultados**: CSV, JSON, snapshots em `/nfs/hot/output/`
-13. **Marca processado**: Cria arquivo `.done`
-14. **Libera lock**: Remove diretório `.lock`
-15. **Repete**: Volta ao passo 2
-
-## Execução Paralela (Múltiplas Instâncias)
-
-É **seguro** rodar várias instâncias simultaneamente. O sistema usa file locking atômico.
-
-### Método 1: Docker Compose Multi
-
-```bash
-# Rodar 4 instâncias
-docker-compose -f docker-compose.multi.yml up -d
-
-# Ver logs de todas
-docker-compose -f docker-compose.multi.yml logs -f
-
-# Parar todas
-docker-compose -f docker-compose.multi.yml down
-```
-
-### Método 2: Scale Dinâmico
-
-```bash
-# Escalar para N instâncias
-docker-compose up -d --scale tracking=4
-
-# Reduzir para 2
-docker-compose up -d --scale tracking=2
-```
-
-### Vantagens
-
-- **Throughput maior**: 4 instâncias = ~4x mais rápido
-- **Uso de CPU**: aproveita múltiplos cores
-- **Sem duplicação**: file locking garante processamento único
-- **Tolerância a falhas**: se uma instância crasha, outras continuam
-
-### Monitoramento
-
-```bash
-# CPU/Memória de todas as instâncias
-docker stats
-
-# Logs de uma instância específica
-docker logs -f vehicle-tracking-2
-
-# Verificar locks ativos
-ls -la /nfs/hot/output/*.lock
-```
+2. **Verifica detecções**: A cada 30s (ou `WATCH_INTERVAL`)
+3. **Procura .blobs**: Em `/data/detections/*.blobs`
+4. **Verifica se processado**: Procura `.done` ou `_tracks.csv`
+5. **Procura vídeo**: Busca `.dav`, `.mp4`, etc em `/data/videos/`
+6. **Procura config**: Busca `{nome}_config.json` (opcional)
+7. **Processa**: Executa tracking
+8. **Salva resultados**: CSV, JSON, snapshots em `/data/output/`
+9. **Marca processado**: Cria arquivo `.done`
+10. **Repete**: Volta ao passo 2
 
 ## Troubleshooting
 
