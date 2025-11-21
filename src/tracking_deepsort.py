@@ -1,3 +1,4 @@
+#!/usr/local/bin/python
 """
 DeepSORT Tracking para objetos que entram e saem do campo de visão.
 
@@ -217,10 +218,12 @@ class SimpleTracker:
             self.roi_polygon_np = None
 
         # Classes de veículos similares
-        # Inclui todas as classes de veículos do modelo
-        # 2=car/moto, 3=motorcycle, 4=vehicle, 5=bus, 7=truck
+        # Grupos de classes similares
+        # 2=car, 3=motorcycle, 4=vehicle, 5=bus, 7=truck
+        # Motos podem ser confundidas com "car"(2) ou "vehicle"(4) pequenos pelo YOLO
         self.similar_classes = {
-            frozenset([2, 3, 4, 5, 7])  # Veículos (incluindo classe 4)
+            frozenset([5, 7]),  # Veículos grandes (ônibus, caminhão)
+            frozenset([2, 3, 4])  # Carros, motos e vehicle genérico (YOLO confunde muito)
         }
 
         self.tracks: List[Track] = []
@@ -467,18 +470,54 @@ class SimpleTracker:
                     cost_matrix[t_idx, d_idx] = 0.0
                     continue
 
-                # Calcula IoU
-                iou = self._calculate_iou(last_bbox, bboxes[d_idx])
+                # Para motos (classe 3 ou 2/4 pequena), usa distância de centroid ao invés de IoU
+                # Classes 2/4 podem ser moto mal classificada - usa tamanho do bbox para diferenciar
+                track_area = last_bbox[2] * last_bbox[3]
+                det_area = bboxes[d_idx][2] * bboxes[d_idx][3]
+                track_is_small = track_area < 3500  # Área pequena = provavelmente moto
+                det_is_small = det_area < 3500
+                is_motorcycle = (track.class_id == 3 or classes[d_idx] == 3 or
+                                (track.class_id in [2, 4] and track_is_small) or
+                                (classes[d_idx] in [2, 4] and det_is_small))
 
-                # Calcula similaridade de features (cosine)
-                feat_sim = self._cosine_similarity(last_feature, features[d_idx])
+                # IMPORTANTE: Rejeita match se diferença de área for muito grande
+                # Evita confundir moto (área ~1500) com carro (área ~5000)
+                area_ratio = max(track_area, det_area) / (min(track_area, det_area) + 1)
+                if area_ratio > 2.5:  # Diferença de área > 2.5x = objetos muito diferentes
+                    cost_matrix[t_idx, d_idx] = 0.0
+                    continue
 
-                # Custo combinado (média ponderada)
-                # Se mudou de classe, dá peso maior às features
-                if track.class_id != classes[d_idx]:
-                    cost = 0.3 * iou + 0.7 * feat_sim  # Prioriza features quando muda classe
+                if is_motorcycle:
+                    # Para motos: prioriza FEATURES sobre distância
+                    # Isso resolve o problema de frames com saltos irregulares
+
+                    last_center_x = last_bbox[0] + last_bbox[2] / 2
+                    last_center_y = last_bbox[1] + last_bbox[3] / 2
+                    det_center_x = bboxes[d_idx][0] + bboxes[d_idx][2] / 2
+                    det_center_y = bboxes[d_idx][1] + bboxes[d_idx][3] / 2
+
+                    distance = np.sqrt((det_center_x - last_center_x)**2 + (det_center_y - last_center_y)**2)
+                    # Normaliza distância (max 300 pixels - tolerante a saltos)
+                    distance_score = max(0, 1 - distance / 300)
+
+                    # Calcula similaridade de features (cosine)
+                    feat_sim = self._cosine_similarity(last_feature, features[d_idx])
+
+                    # Para motos: 20% distância, 80% features (prioriza aparência)
+                    cost = 0.2 * distance_score + 0.8 * feat_sim
                 else:
-                    cost = 0.6 * iou + 0.4 * feat_sim  # Balanceado quando é mesma classe
+                    # Para veículos grandes: usa IoU
+                    iou = self._calculate_iou(last_bbox, bboxes[d_idx])
+
+                    # Calcula similaridade de features (cosine)
+                    feat_sim = self._cosine_similarity(last_feature, features[d_idx])
+
+                    # Custo combinado (média ponderada)
+                    # Se mudou de classe, dá peso maior às features
+                    if track.class_id != classes[d_idx]:
+                        cost = 0.3 * iou + 0.7 * feat_sim  # Prioriza features quando muda classe
+                    else:
+                        cost = 0.6 * iou + 0.4 * feat_sim  # Balanceado quando é mesma classe
 
                 cost_matrix[t_idx, d_idx] = cost
 
@@ -499,19 +538,53 @@ class SimpleTracker:
         # Greedy assignment
         for t_idx, d_idx, cost in track_det_pairs:
             if t_idx in unmatched_tracks and d_idx in unmatched_dets:
-                # IMPORTANTE: Verifica IoU E features individualmente
+                # IMPORTANTE: Verifica IoU/distância E features individualmente
                 # Isso previne matches ruins (ex: veículos em direções opostas)
                 track = self.tracks[t_idx]
                 last_bbox = track.detections[-1][1]
                 last_feature = track.detections[-1][3]
 
-                iou = self._calculate_iou(last_bbox, bboxes[d_idx])
                 feat_sim = self._cosine_similarity(last_feature, features[d_idx])
 
-                # Se IoU for muito baixo (<0.1), objetos estão muito distantes
-                # Nem considera o match, independente das features
-                if iou < 0.1:
+                # Para motos, usa distância. Para outros, usa IoU
+                # Classes 2/4 pequenas podem ser moto mal classificada
+                track_area = last_bbox[2] * last_bbox[3]
+                det_area = bboxes[d_idx][2] * bboxes[d_idx][3]
+                track_is_small = track_area < 3500
+                det_is_small = det_area < 3500
+                is_motorcycle = (track.class_id == 3 or classes[d_idx] == 3 or
+                                (track.class_id in [2, 4] and track_is_small) or
+                                (classes[d_idx] in [2, 4] and det_is_small))
+
+                # Verifica diferença de área - rejeita se muito diferente
+                area_ratio = max(track_area, det_area) / (min(track_area, det_area) + 1)
+                if area_ratio > 2.5:  # Diferença > 2.5x = objetos diferentes
                     continue
+
+                if is_motorcycle:
+                    # Para motos: prioriza FEATURES, tolera distâncias maiores
+                    last_center_x = last_bbox[0] + last_bbox[2] / 2
+                    last_center_y = last_bbox[1] + last_bbox[3] / 2
+                    det_center_x = bboxes[d_idx][0] + bboxes[d_idx][2] / 2
+                    det_center_y = bboxes[d_idx][1] + bboxes[d_idx][3] / 2
+
+                    distance = np.sqrt((det_center_x - last_center_x)**2 + (det_center_y - last_center_y)**2)
+
+                    # Distância máxima aumentada para 350 pixels (permite saltos)
+                    # MAS só aceita se features forem boas (verifica depois)
+                    if distance > 350:
+                        continue
+
+                    distance_score = max(0, 1 - distance / 300)
+                    spatial_score = distance_score
+                else:
+                    iou = self._calculate_iou(last_bbox, bboxes[d_idx])
+
+                    # Se IoU for muito baixo (<0.1), objetos estão muito distantes
+                    if iou < 0.1:
+                        continue
+
+                    spatial_score = iou
 
                 # Verifica direção de movimento (previne match de veículos em sentidos opostos)
                 direction_ok = True
@@ -535,14 +608,23 @@ class SimpleTracker:
                             direction_ok = False
 
                 # REGRA: Ambos devem ser razoáveis, não apenas a média ponderada
-                # IoU baixo demais = objetos muito distantes (não pode ser o mesmo)
-                # Feature baixa demais = aparência muito diferente (não pode ser o mesmo)
+                # Para motos: PRIORIZA features, tolera distância maior
+                # Para outros: IoU razoável + features
                 # Direção oposta = não pode ser o mesmo objeto
-                iou_ok = iou >= self.iou_threshold
-                feat_ok = feat_sim >= self.feature_threshold
 
-                # Aceita se AMBOS passarem no threshold E direção for consistente OU se custo combinado for muito alto (>0.6)
-                if direction_ok and ((iou_ok and feat_ok) or cost >= 0.6):
+                if is_motorcycle:
+                    # Para motos: aceita se features forem boas (>= 0.4), mesmo com distância maior
+                    # OU se ambos forem razoáveis (distância >= 0.1 E features >= 0.35)
+                    feat_very_good = feat_sim >= 0.4
+                    both_reasonable = (spatial_score >= 0.1 and feat_sim >= 0.35)
+                    accept_match = direction_ok and (feat_very_good or both_reasonable or cost >= 0.6)
+                else:
+                    # Para veículos grandes: mantém regra original
+                    spatial_ok = spatial_score >= self.iou_threshold
+                    feat_ok = feat_sim >= self.feature_threshold
+                    accept_match = direction_ok and ((spatial_ok and feat_ok) or cost >= 0.6)
+
+                if accept_match:
                     matched.append((t_idx, d_idx))
                     unmatched_tracks.remove(t_idx)
                     unmatched_dets.remove(d_idx)
@@ -1097,7 +1179,7 @@ def load_detections(detections_file: str) -> pd.DataFrame:
     return df
 
 
-def save_track_snapshot(track: Track, video_cap, snapshots_dir: str, color: tuple = (0, 255, 0)):
+def save_track_snapshot(track: Track, video_cap, snapshots_dir: str, video_name: str = "", color: tuple = (0, 255, 0), debug: bool = False):
     """
     Salva snapshot do frame de melhor visibilidade do track.
 
@@ -1105,7 +1187,9 @@ def save_track_snapshot(track: Track, video_cap, snapshots_dir: str, color: tupl
         track: Track a ser salvo
         video_cap: VideoCapture já aberto (ou caminho do vídeo para compatibilidade)
         snapshots_dir: Diretório de saída
+        video_name: Nome do arquivo de vídeo (ex: 000034.dav)
         color: Cor do bbox (BGR)
+        debug: Se True, desenha marcações na imagem. Se False, salva imagem limpa.
     """
     # Atualiza class_id para a classe majoritária antes de salvar
     track.class_id = track.get_majority_class()
@@ -1134,39 +1218,44 @@ def save_track_snapshot(track: Track, video_cap, snapshots_dir: str, color: tupl
         print(f"ERRO: Não foi possível ler frame {track.best_frame} para track {track.track_id}")
         return
 
-    # Desenha bbox
     bbox = track.best_bbox.astype(int)
     left, top, width, height = bbox
 
-    # Retângulo do bbox
-    cv2.rectangle(frame, (left, top), (left + width, top + height), color, 3)
+    # Desenha marcações apenas em modo debug
+    if debug:
+        # Retângulo do bbox
+        cv2.rectangle(frame, (left, top), (left + width, top + height), color, 3)
 
-    # Label com informações
-    label = f"ID:{track.track_id} | Cls:{track.class_id} | Conf:{track.best_confidence:.2f} | {track.direction}"
+        # Label com informações
+        label = f"ID:{track.track_id} | Cls:{track.class_id} | Conf:{track.best_confidence:.2f} | {track.direction}"
 
-    # Fundo para o texto
-    (text_width, text_height), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
-    cv2.rectangle(frame, (left, top - text_height - 10), (left + text_width, top), color, -1)
-    cv2.putText(frame, label, (left, top - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
+        # Fundo para o texto
+        (text_width, text_height), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+        cv2.rectangle(frame, (left, top - text_height - 10), (left + text_width, top), color, -1)
+        cv2.putText(frame, label, (left, top - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
 
-    # Info adicional no canto
-    info_lines = [
-        f"Track ID: {track.track_id}",
-        f"Classe: {track.class_id}",
-        f"Frame: {track.best_frame}",
-        f"Confianca: {track.best_confidence:.3f}",
-        f"Direcao: {track.direction}",
-        f"Duracao: {track.last_frame - track.first_frame + 1} frames",
-        f"Periodo: {track.first_frame}-{track.last_frame}"
-    ]
+        # Info adicional no canto
+        info_lines = [
+            f"Track ID: {track.track_id}",
+            f"Classe: {track.class_id}",
+            f"Frame: {track.best_frame}",
+            f"Confianca: {track.best_confidence:.3f}",
+            f"Direcao: {track.direction}",
+            f"Duracao: {track.last_frame - track.first_frame + 1} frames",
+            f"Periodo: {track.first_frame}-{track.last_frame}"
+        ]
 
-    y_offset = 30
-    for line in info_lines:
-        cv2.putText(frame, line, (10, y_offset), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
-        y_offset += 25
+        y_offset = 30
+        for line in info_lines:
+            cv2.putText(frame, line, (10, y_offset), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 255, 0), 2)
+            y_offset += 25
 
-    # Salva imagem
-    filename = f"track_{track.track_id:04d}_frame_{track.best_frame:06d}_cls_{track.class_id}.jpg"
+    # Salva imagem com formato legado: {uuid}_{video_name}-{frame}_{x1}_{y1}_{x2}_{y2}.jpg
+    import uuid
+    uuid_hash = str(uuid.uuid4().int)  # UUID numérico
+    x1, y1 = left, top
+    x2, y2 = left + width, top + height
+    filename = f"{uuid_hash}_{video_name}-{track.best_frame}_{x1}_{y1}_{x2}_{y2}.jpg"
     output_path = Path(snapshots_dir) / filename
     cv2.imwrite(str(output_path), frame)
     print(f"  → Snapshot salvo: {filename}")
@@ -1430,17 +1519,27 @@ def generate_legacy_json(tracks: List[Track], video_path: str, snapshots_dir: st
             # Nome do arquivo
             foto_filename = f"{hash_id}_{video_name}-{track.best_frame}_{x1}_{y1}_{x2}_{y2}.jpg"
 
-        # Path completo (relativo)
-        # Formato: fotos/{video_name}/{filename}
-        foto_path = f"fotos/{video_name}/{foto_filename}"
+        # Path completo (relativo a /nfs)
+        # Formato: hot/.../fotos/{video_name}/{filename}
+        snapshots_path = Path(snapshots_dir)
+        if snapshots_path.is_absolute():
+            # Se absoluto, extrai parte após /nfs/
+            try:
+                relative_path = snapshots_path.relative_to("/nfs")
+                foto_path = f"{relative_path}/{foto_filename}"
+            except ValueError:
+                foto_path = f"{snapshots_dir}/{foto_filename}"
+        else:
+            # Já é relativo, usa diretamente
+            foto_path = f"{snapshots_dir}/{foto_filename}"
 
         # Monta registro
         # Formato: faixa#data_hora#velocidade#comprimento#path_foto#classe_veic#
         record = f"{faixa}#{data_hora}#{velocidade}#{comprimento}#{foto_path}#{classe_veic}#"
         records.append(record)
 
-    # Junta todos os registros em uma string única
-    data_string = "\n".join(records)
+    # Junta todos os registros em uma string única (CRLF para sistema legado)
+    data_string = "\r\n".join(records)
 
     # Monta JSON
     legacy_json = {
@@ -1505,7 +1604,8 @@ def run_tracking(
     direction_mapping: Optional[Dict[str, str]] = None,
     start_frame: int = 0,
     direction_filter: str = 'both',
-    roi_polygon: List[List[int]] = None
+    roi_polygon: List[List[int]] = None,
+    debug: bool = False
 ):
     """
     Executa tracking completo.
@@ -1535,7 +1635,7 @@ def run_tracking(
         # Cria estrutura: {video_dir}/fotos/{video_name}/
         video_path = Path(video_source)
         video_dir = video_path.parent
-        video_name = video_path.stem  # Nome sem extensão
+        video_name = video_path.name  # Nome completo com extensão (ex: 000034.dav)
         snapshots_path = video_dir / "fotos" / video_name
         snapshots_path.mkdir(parents=True, exist_ok=True)
         snapshots_dir = str(snapshots_path)
@@ -1603,6 +1703,7 @@ def run_tracking(
     print(f"\nProcessando {num_frames} frames...")
 
     all_completed_tracks = []
+    all_tracks_with_snapshots = []  # Tracks que salvaram snapshots
 
     # Cores para diferentes tracks (para visualização)
     np.random.seed(42)
@@ -1681,10 +1782,11 @@ def run_tracking(
                         continue
 
                     # Salva snapshot
-                    snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir)
+                    snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir, video_name=video_name, debug=debug)
                     if snapshot_info:
                         track.saved_photo_path = snapshot_info['output_path']
                     track.snapshot_saved = True  # Marca como salvo
+                    all_tracks_with_snapshots.append(track)  # Adiciona à lista de tracks com snapshots
 
                     duration = track.last_frame - track.first_frame + 1
                     bbox = track.best_bbox
@@ -1717,10 +1819,11 @@ def run_tracking(
                         continue
 
                     # Salva snapshot
-                    snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir)
+                    snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir, video_name=video_name, debug=debug)
                     if snapshot_info:
                         track.saved_photo_path = snapshot_info['output_path']
                     track.snapshot_saved = True  # Marca como salvo
+                    all_tracks_with_snapshots.append(track)  # Adiciona à lista de tracks com snapshots
 
                     duration = track.last_frame - track.first_frame + 1
                     bbox = track.best_bbox
@@ -1874,10 +1977,11 @@ def run_tracking(
 
                 # Salva snapshot se habilitado E ainda não foi salvo
                 if save_snapshots and not track.snapshot_saved:
-                    snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir)
+                    snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir, video_name=video_name, debug=debug)
                     if snapshot_info:
                         track.saved_photo_path = snapshot_info['output_path']
                     track.snapshot_saved = True
+                    all_tracks_with_snapshots.append(track)  # Adiciona à lista de tracks com snapshots
                     # Se está com view ativo, pausa para revisar o snapshot
                     if view:
                         paused = True
@@ -1906,10 +2010,11 @@ def run_tracking(
 
             # Salva snapshot se habilitado E ainda não foi salvo
             if save_snapshots and not track.snapshot_saved:
-                snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir)
+                snapshot_info = save_track_snapshot(track, cap_for_snapshots, snapshots_dir, video_name=video_name, debug=debug)
                 if snapshot_info:
                     track.saved_photo_path = snapshot_info['output_path']
                 track.snapshot_saved = True
+                all_tracks_with_snapshots.append(track)  # Adiciona à lista de tracks com snapshots
                 # Nota: tracks finais são processados após o loop, então view já está fechado
 
     all_completed_tracks.extend(final_completed)
@@ -1925,18 +2030,14 @@ def run_tracking(
 
     print(f"\n✓ Tracking completo!")
     print(f"Total de tracks válidos: {len(all_completed_tracks)}")
-
-    # Salva resultados em CSV
-    save_tracks(all_completed_tracks, output_file)
-    print(f"✓ Resultados CSV salvos em: {output_file}")
+    if save_snapshots:
+        print(f"Total de snapshots salvos: {len(all_tracks_with_snapshots)}")
 
     # Gera JSON legado se houver tracks salvos com snapshots
-    if save_snapshots and len(all_completed_tracks) > 0:
-        tracks_with_snapshots = [t for t in all_completed_tracks if t.snapshot_saved]
-        if len(tracks_with_snapshots) > 0:
-            generate_legacy_json(tracks_with_snapshots, video_source, snapshots_dir)
-        else:
-            print("\n⚠ Nenhum track com snapshot salvo - JSON legado não gerado")
+    if save_snapshots and len(all_tracks_with_snapshots) > 0:
+        generate_legacy_json(all_tracks_with_snapshots, video_source, snapshots_dir)
+    elif save_snapshots:
+        print("\n⚠ Nenhum track com snapshot salvo - JSON legado não gerado")
 
 
 def save_tracks(tracks: List[Track], output_file: str):
@@ -1984,6 +2085,7 @@ def parse_args():
     parser.add_argument('--allow-class-change', action='store_true', default=True, help='Permite matching entre classes similares (carro/caminhão/ônibus)')
     parser.add_argument('--strict-class', action='store_true', help='NÃO permite mudança de classe (desativa --allow-class-change)')
     parser.add_argument('--view', action='store_true', help='Mostrar tracking em tempo real')
+    parser.add_argument('--debug', action='store_true', help='Modo debug: desenha marcações (bbox, labels) nas imagens salvas')
     parser.add_argument('--video-source', type=str, help='Caminho para o vídeo original (necessário com --view ou --save-snapshots)')
     parser.add_argument('--save-snapshots', action='store_true', help='Salvar snapshots dos tracks finalizados')
     parser.add_argument('--snapshots-dir', type=str, default='tracks_snapshots', help='Diretório para salvar snapshots')
@@ -2110,7 +2212,8 @@ if __name__ == '__main__':
         direction_mapping=direction_mapping,
         start_frame=args.start_frame,
         direction_filter=direction_filter,
-        roi_polygon=roi_polygon
+        roi_polygon=roi_polygon,
+        debug=args.debug
     )
 
     print("\n" + "=" * 70)

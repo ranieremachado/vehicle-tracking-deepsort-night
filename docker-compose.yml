@@ -1,13 +1,35 @@
- services:
-   tracking:
-     build: .
-     image: vehicle-tracking-deepsort:latest
-     container_name: vehicle-tracking
-     restart: unless-stopped
-     volumes:
-       - /nfs/hot:/nfs/hot
-     logging:
-       driver: json-file
-       options:
-         max-size: 10m
-         max-file: "3"
+services:
+  tracking:
+    build: .
+    image: vehicle-tracking-deepsort:latest
+    container_name: vehicle-tracking
+    hostname: trackingdeepsorter
+
+    volumes:
+      - /nfs:/nfs
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+
+    cap_add:
+      - SYS_ADMIN
+    devices:
+      - /dev/fuse
+
+    security_opt:
+      - apparmor:unconfined
+
+    network_mode: bridge
+
+    tty: true
+    stdin_open: true
+
+    user: kb2
+
+    command: ["sleep", "infinity"]
+
+    restart: unless-stopped
+
