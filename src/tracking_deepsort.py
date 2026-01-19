@@ -70,13 +70,27 @@ class Track:
         """Adiciona um voto para uma classe"""
         self.class_votes[class_id] = self.class_votes.get(class_id, 0) + 1
 
-    def add_detection(self, frame_id: int, bbox: np.ndarray, confidence: float, feature: np.ndarray):
-        """Adiciona uma detecção ao track"""
+    def add_detection(self, frame_id: int, bbox: np.ndarray, confidence: float, feature: np.ndarray, in_roi: bool = True):
+        """
+        Adiciona uma detecção ao track.
+
+        Args:
+            frame_id: ID do frame
+            bbox: Bounding box [left, top, width, height]
+            confidence: Confiança da detecção
+            feature: Feature vector
+            in_roi: Se True, a detecção está dentro da ROI (só atualiza best_frame se in_roi=True)
+        """
         self.detections.append((frame_id, bbox, confidence, feature))
         self.last_frame = frame_id
 
         if not self.detections or len(self.detections) == 1:
             self.first_frame = frame_id
+
+        # SÓ atualiza melhor detecção se estiver DENTRO da ROI
+        # Isso evita salvar snapshots de objetos fora da região de interesse
+        if not in_roi:
+            return
 
         # Atualiza melhor detecção (baseado em área do bbox e confiança)
         bbox_area = bbox[2] * bbox[3]  # width * height
@@ -126,16 +140,42 @@ class Track:
         else:
             self.direction = raw_direction.replace("_", "-")  # Converte para formato antigo
 
-    def is_valid(self, min_frames: int = 3, require_entry_exit: bool = False) -> bool:
+    def get_displacement(self) -> float:
+        """
+        Calcula o deslocamento total do objeto (distância entre primeira e última posição).
+
+        Returns:
+            Distância em pixels entre centro do primeiro e último bbox
+        """
+        if len(self.detections) < 2:
+            return 0.0
+
+        first_bbox = self.detections[0][1]
+        last_bbox = self.detections[-1][1]
+
+        first_center_x = first_bbox[0] + first_bbox[2] / 2
+        first_center_y = first_bbox[1] + first_bbox[3] / 2
+        last_center_x = last_bbox[0] + last_bbox[2] / 2
+        last_center_y = last_bbox[1] + last_bbox[3] / 2
+
+        return np.sqrt((last_center_x - first_center_x)**2 + (last_center_y - first_center_y)**2)
+
+    def is_valid(self, min_frames: int = 3, require_entry_exit: bool = False, min_displacement: float = 50.0) -> bool:
         """
         Verifica se o track é válido.
 
         Args:
             min_frames: Duração mínima em frames
             require_entry_exit: Se True, exige que objeto tenha entrado E saído
+            min_displacement: Deslocamento mínimo em pixels (filtra objetos estacionados)
         """
         # Precisa ter duração mínima
         if len(self.detections) < min_frames:
+            return False
+
+        # Filtra objetos estacionados (deslocamento muito pequeno)
+        displacement = self.get_displacement()
+        if displacement < min_displacement:
             return False
 
         # Se require_entry_exit, precisa ter entrado E saído
@@ -321,11 +361,13 @@ class SimpleTracker:
         # Atualiza tracks matched
         for track_idx, det_idx in matched_tracks:
             track = self.tracks[track_idx]
+            in_roi = self._is_in_roi(bboxes[det_idx])
             track.add_detection(
                 frame_id,
                 bboxes[det_idx],
                 confidences[det_idx],
-                features[det_idx]
+                features[det_idx],
+                in_roi=in_roi  # Só atualiza best_frame se dentro da ROI
             )
             track.add_class_vote(int(classes[det_idx]))  # Vota na classe detectada
 
@@ -369,7 +411,7 @@ class SimpleTracker:
 
             if merged_track:
                 # Adiciona detecção ao track existente
-                merged_track.add_detection(frame_id, bbox, confidences[det_idx], features[det_idx])
+                merged_track.add_detection(frame_id, bbox, confidences[det_idx], features[det_idx], in_roi=in_roi)
                 merged_track.add_class_vote(int(classes[det_idx]))
 
                 # IMPORTANTE: Atualiza flags de entrada/saída (mesmo para MERGE)
@@ -399,7 +441,7 @@ class SimpleTracker:
             if reidentified_track:
                 # Ressuscita o track antigo
                 reidentified_track.add_detection(
-                    frame_id, bbox, confidences[det_idx], features[det_idx]
+                    frame_id, bbox, confidences[det_idx], features[det_idx], in_roi=in_roi
                 )
                 reidentified_track.add_class_vote(int(classes[det_idx]))  # Vota na classe
                 reidentified_track.exited = False  # Ainda não saiu
@@ -418,7 +460,8 @@ class SimpleTracker:
                     frame_id,
                     bbox,
                     confidences[det_idx],
-                    features[det_idx]
+                    features[det_idx],
+                    in_roi=in_roi  # Só atualiza best_frame se dentro da ROI
                 )
                 new_track.add_class_vote(int(classes[det_idx]))  # Vota na classe inicial
 
@@ -1152,20 +1195,21 @@ class SimpleTracker:
 
         return finished_tracks
 
-    def get_completed_tracks(self, min_frames: int = 3, require_entry_exit: bool = False) -> List[Track]:
+    def get_completed_tracks(self, min_frames: int = 3, require_entry_exit: bool = False, min_displacement: float = 50.0) -> List[Track]:
         """
         Retorna tracks completos.
 
         Args:
             min_frames: Duração mínima
             require_entry_exit: Se True, só retorna tracks que entraram E saíram
+            min_displacement: Deslocamento mínimo em pixels (filtra estacionados)
         """
         completed = []
 
         for track in self.tracks:
             track.calculate_direction()
 
-            if track.is_valid(min_frames, require_entry_exit):
+            if track.is_valid(min_frames, require_entry_exit, min_displacement):
                 completed.append(track)
 
         return completed
@@ -1605,7 +1649,8 @@ def run_tracking(
     start_frame: int = 0,
     direction_filter: str = 'both',
     roi_polygon: List[List[int]] = None,
-    debug: bool = False
+    debug: bool = False,
+    min_displacement: float = 50.0
 ):
     """
     Executa tracking completo.
@@ -1621,6 +1666,7 @@ def run_tracking(
         video_source: Caminho para o vídeo original (necessário se view=True ou save_snapshots=True)
         save_snapshots: Se True, salva snapshots dos tracks finalizados
         snapshots_dir: Diretório para salvar snapshots
+        min_displacement: Deslocamento mínimo em pixels para considerar objeto em movimento (filtra estacionados)
     """
     # Carrega detecções
     df = load_detections(detections_file)
@@ -1774,7 +1820,23 @@ def run_tracking(
                     # Calcula direção antes de salvar
                     track.calculate_direction(direction_mapping)
 
-                    # Verifica filtro de direção
+                    # FILTRO 1: Verifica deslocamento mínimo (filtra veículos estacionados)
+                    displacement = track.get_displacement()
+                    if displacement < min_displacement:
+                        track.snapshot_saved = True  # Marca como processado (não salva)
+                        print(f"[FILTRO ESTACIONADO] ID:{track.track_id} | Deslocamento:{displacement:.1f}px < {min_displacement}px - NÃO SALVO")
+                        continue
+
+                    # FILTRO 2: Verifica se best_bbox está dentro da ROI
+                    if not tracker._is_in_roi(track.best_bbox):
+                        track.snapshot_saved = True  # Marca como processado (não salva)
+                        bbox = track.best_bbox
+                        cx = bbox[0] + bbox[2] / 2
+                        cy = bbox[1] + bbox[3] / 2
+                        print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                        continue
+
+                    # FILTRO 3: Verifica filtro de direção
                     if direction_filter != 'both' and track.direction != direction_filter:
                         track.snapshot_saved = True  # Marca como processado (não salva)
                         print(f"[FILTRO DIREÇÃO] ID:{track.track_id} | Direção:{track.direction} | "
@@ -1811,7 +1873,23 @@ def run_tracking(
                     # Calcula direção antes de salvar
                     track.calculate_direction(direction_mapping)
 
-                    # Verifica filtro de direção
+                    # FILTRO 1: Verifica deslocamento mínimo (filtra veículos estacionados)
+                    displacement = track.get_displacement()
+                    if displacement < min_displacement:
+                        track.snapshot_saved = True  # Marca como processado (não salva)
+                        print(f"[FILTRO ESTACIONADO] ID:{track.track_id} | Deslocamento:{displacement:.1f}px < {min_displacement}px - NÃO SALVO")
+                        continue
+
+                    # FILTRO 2: Verifica se best_bbox está dentro da ROI
+                    if not tracker._is_in_roi(track.best_bbox):
+                        track.snapshot_saved = True  # Marca como processado (não salva)
+                        bbox = track.best_bbox
+                        cx = bbox[0] + bbox[2] / 2
+                        cy = bbox[1] + bbox[3] / 2
+                        print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                        continue
+
+                    # FILTRO 3: Verifica filtro de direção
                     if direction_filter != 'both' and track.direction != direction_filter:
                         track.snapshot_saved = True  # Marca como processado (não salva)
                         print(f"[FILTRO DIREÇÃO] ID:{track.track_id} | Direção:{track.direction} | "
@@ -1968,6 +2046,29 @@ def run_tracking(
                     continue  # Já foi salvo antes
 
                 track.calculate_direction(direction_mapping)
+
+                # FILTRO 1: Verifica deslocamento mínimo (filtra veículos estacionados)
+                displacement = track.get_displacement()
+                if displacement < min_displacement:
+                    track.snapshot_saved = True  # Marca como processado (não salva)
+                    print(f"[FILTRO ESTACIONADO] ID:{track.track_id} | Deslocamento:{displacement:.1f}px < {min_displacement}px - NÃO SALVO")
+                    continue
+
+                # FILTRO 2: Verifica se best_bbox está dentro da ROI
+                if not tracker._is_in_roi(track.best_bbox):
+                    track.snapshot_saved = True  # Marca como processado (não salva)
+                    bbox = track.best_bbox
+                    cx = bbox[0] + bbox[2] / 2
+                    cy = bbox[1] + bbox[3] / 2
+                    print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                    continue
+
+                # FILTRO 3: Verifica filtro de direção
+                if direction_filter != 'both' and track.direction != direction_filter:
+                    track.snapshot_saved = True  # Marca como processado (não salva)
+                    print(f"[FILTRO DIREÇÃO] ID:{track.track_id} | Direção:{track.direction} | Filtro:{direction_filter} - NÃO SALVO")
+                    continue
+
                 duration = track.last_frame - track.first_frame + 1
                 bbox = track.best_bbox
                 print(f"[TRACK COMPLETO] ID:{track.track_id} | Classe:{track.class_id} | "
@@ -1994,13 +2095,39 @@ def run_tracking(
             print(f"  Frame {frame_id}/{num_frames} | Tracks ativos: {len(tracker.tracks)} | Completos: {len(all_completed_tracks)}")
 
     # Pega tracks restantes que completaram
-    final_completed = tracker.get_completed_tracks(min_track_frames)
+    final_completed = tracker.get_completed_tracks(min_track_frames, min_displacement=min_displacement)
 
     # Loga e salva snapshots de tracks finais
     if len(final_completed) > 0:
         print(f"\n=== Tracks Finais ===")
         for track in final_completed:
+            if track.snapshot_saved:
+                continue  # Já foi salvo antes
+
             track.calculate_direction(direction_mapping)
+
+            # FILTRO 1: Verifica deslocamento mínimo (filtra veículos estacionados)
+            displacement = track.get_displacement()
+            if displacement < min_displacement:
+                track.snapshot_saved = True  # Marca como processado (não salva)
+                print(f"[FILTRO ESTACIONADO] ID:{track.track_id} | Deslocamento:{displacement:.1f}px < {min_displacement}px - NÃO SALVO")
+                continue
+
+            # FILTRO 2: Verifica se best_bbox está dentro da ROI
+            if not tracker._is_in_roi(track.best_bbox):
+                track.snapshot_saved = True  # Marca como processado (não salva)
+                bbox = track.best_bbox
+                cx = bbox[0] + bbox[2] / 2
+                cy = bbox[1] + bbox[3] / 2
+                print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                continue
+
+            # FILTRO 3: Verifica filtro de direção
+            if direction_filter != 'both' and track.direction != direction_filter:
+                track.snapshot_saved = True  # Marca como processado (não salva)
+                print(f"[FILTRO DIREÇÃO] ID:{track.track_id} | Direção:{track.direction} | Filtro:{direction_filter} - NÃO SALVO")
+                continue
+
             duration = track.last_frame - track.first_frame + 1
             bbox = track.best_bbox
             print(f"[TRACK COMPLETO] ID:{track.track_id} | Classe:{track.class_id} | "
@@ -2095,6 +2222,8 @@ def parse_args():
     parser.add_argument('--roi-polygon', type=str,
                         help='Vértices do polígono ROI como JSON: "[[x1,y1],[x2,y2],...]"')
     parser.add_argument('--config', type=str, help='Arquivo de configuração JSON (sobrescrito por argumentos da linha de comando)')
+    parser.add_argument('--min-displacement', type=float, default=50.0,
+                        help='Deslocamento mínimo em pixels para considerar veículo em movimento (filtra estacionados, default: 50)')
 
     return parser.parse_args()
 
@@ -2191,6 +2320,7 @@ if __name__ == '__main__':
         print(f"Filtro de direção: ambas as direções")
 
     print(f"Duração mínima: {args.min_frames} frames")
+    print(f"Deslocamento mínimo: {args.min_displacement}px (filtra veículos estacionados)")
     print(f"Salvar snapshots: {'Sim' if args.save_snapshots else 'Não'}")
     print(f"Visualização: {'Sim' if args.view else 'Não'}")
     print("=" * 70 + "\n")
@@ -2213,7 +2343,8 @@ if __name__ == '__main__':
         start_frame=args.start_frame,
         direction_filter=direction_filter,
         roi_polygon=roi_polygon,
-        debug=args.debug
+        debug=args.debug,
+        min_displacement=args.min_displacement
     )
 
     print("\n" + "=" * 70)
