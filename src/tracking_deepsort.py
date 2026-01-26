@@ -30,6 +30,120 @@ from datetime import datetime, timedelta
 import configparser
 
 
+class SnapshotGrid:
+    """
+    Gerencia uma janela de visualização de snapshots em grade 2x3.
+    Mantém os últimos 6 snapshots capturados.
+    """
+
+    def __init__(self, cell_width: int = 320, cell_height: int = 240, rows: int = 2, cols: int = 3):
+        self.cell_width = cell_width
+        self.cell_height = cell_height
+        self.rows = rows
+        self.cols = cols
+        self.max_snapshots = rows * cols
+        self.snapshots = []  # Lista de imagens (mais recente no final)
+        self.window_name = "Snapshots Capturados"
+
+        # Cria imagem preta inicial
+        self.grid_image = np.zeros((rows * cell_height, cols * cell_width, 3), dtype=np.uint8)
+        self._draw_grid_lines()
+
+    def _draw_grid_lines(self):
+        """Desenha linhas de grade na imagem."""
+        h, w = self.grid_image.shape[:2]
+        color = (50, 50, 50)  # Cinza escuro
+
+        # Linhas horizontais
+        for i in range(1, self.rows):
+            y = i * self.cell_height
+            cv2.line(self.grid_image, (0, y), (w, y), color, 1)
+
+        # Linhas verticais
+        for j in range(1, self.cols):
+            x = j * self.cell_width
+            cv2.line(self.grid_image, (x, 0), (x, h), color, 1)
+
+    def add_snapshot(self, image: np.ndarray, track_id: int = None, direction: str = None):
+        """
+        Adiciona um novo snapshot à grade.
+        Remove o mais antigo se já tiver 6 snapshots.
+        """
+        # Redimensiona imagem para caber na célula
+        resized = cv2.resize(image, (self.cell_width, self.cell_height))
+
+        # Adiciona texto com info do track
+        if track_id is not None:
+            label = f"ID:{track_id}"
+            if direction:
+                dir_symbol = "→" if "right" in direction else "←"
+                label += f" {dir_symbol}"
+            cv2.putText(resized, label, (5, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
+
+        # Adiciona à lista
+        self.snapshots.append(resized)
+
+        # Remove mais antigo se exceder limite
+        if len(self.snapshots) > self.max_snapshots:
+            self.snapshots.pop(0)
+
+        # Atualiza a grade
+        self._update_grid()
+        self._show()
+
+    def _update_grid(self):
+        """Atualiza a imagem da grade com os snapshots atuais."""
+        # Limpa a grade
+        self.grid_image = np.zeros((self.rows * self.cell_height, self.cols * self.cell_width, 3), dtype=np.uint8)
+        self._draw_grid_lines()
+
+        # Posiciona cada snapshot na grade (mais recente no topo-esquerda, mais antigo no final)
+        for idx, snapshot in enumerate(reversed(self.snapshots)):
+            row = idx // self.cols
+            col = idx % self.cols
+
+            y1 = row * self.cell_height
+            y2 = y1 + self.cell_height
+            x1 = col * self.cell_width
+            x2 = x1 + self.cell_width
+
+            self.grid_image[y1:y2, x1:x2] = snapshot
+
+        # Adiciona contador no canto
+        count_text = f"Total: {len(self.snapshots)}/{self.max_snapshots}"
+        cv2.putText(self.grid_image, count_text, (10, self.rows * self.cell_height - 10),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+
+    def _show(self):
+        """Mostra a janela com a grade."""
+        cv2.imshow(self.window_name, self.grid_image)
+        cv2.waitKey(1)  # Atualiza a janela sem bloquear
+
+    def close(self):
+        """Fecha a janela."""
+        cv2.destroyWindow(self.window_name)
+
+
+# Instância global para ser usada no modo debug
+_snapshot_grid: Optional['SnapshotGrid'] = None
+
+
+def get_snapshot_grid() -> SnapshotGrid:
+    """Retorna a instância global da grade de snapshots, criando se necessário."""
+    global _snapshot_grid
+    if _snapshot_grid is None:
+        _snapshot_grid = SnapshotGrid()
+    return _snapshot_grid
+
+
+def close_snapshot_grid():
+    """Fecha a janela de snapshots se estiver aberta."""
+    global _snapshot_grid
+    if _snapshot_grid is not None:
+        _snapshot_grid.close()
+        _snapshot_grid = None
+
+
 @dataclass
 class Track:
     """Representa um objeto sendo trackado"""
@@ -205,7 +319,8 @@ class SimpleTracker:
         entry_exit_margin_right: int = None,
         nms_threshold: float = 0.6,
         allow_class_change: bool = True,
-        roi_polygon: List[List[int]] = None
+        roi_polygon: List[List[int]] = None,
+        roi_check_offset: int = 70
     ):
         """
         Args:
@@ -220,6 +335,8 @@ class SimpleTracker:
             entry_exit_margin_right: Margem específica para borda direita (para câmera oblíqua)
             nms_threshold: Threshold de IoU para NMS (merge de duplicatas no mesmo frame)
             allow_class_change: Permite matching entre classes similares (carro/caminhão/ônibus)
+            roi_check_offset: Offset do ponto de verificação ROI (0=centro, 100=borda inferior)
+                             Valores intermediários (ex: 70) ficam entre centro e borda inferior
         """
         self.max_age = max_age
         self.min_hits = min_hits
@@ -236,6 +353,16 @@ class SimpleTracker:
 
         self.nms_threshold = nms_threshold
         self.allow_class_change = allow_class_change
+
+        # Offset do ponto de verificação ROI (porcentagem do caminho centro->bottom)
+        # 0 = centro do bbox, 100 = borda inferior, valores intermediários ficam entre os dois
+        self.roi_check_offset = roi_check_offset
+        if roi_check_offset == 0:
+            print(f"✓ Verificação de ROI usando CENTRO do bbox (offset=0%)")
+        elif roi_check_offset == 100:
+            print(f"✓ Verificação de ROI usando BORDA INFERIOR do bbox (offset=100%)")
+        else:
+            print(f"✓ Verificação de ROI usando offset={roi_check_offset}% (entre centro e borda inferior)")
 
         # ROI poligonal (se definida, substitui margens)
         self.roi_polygon = roi_polygon
@@ -376,20 +503,16 @@ class SimpleTracker:
                 was_entered = track.entered
                 track.entered = self._is_in_roi(bboxes[det_idx])
                 if track.entered and not was_entered:
-                    bbox = bboxes[det_idx]
-                    cx = bbox[0] + bbox[2] / 2
-                    cy = bbox[1] + bbox[3] / 2
-                    print(f"  [ENTERED] Track {track.track_id} ENTROU na ROI no frame {frame_id} | center=({cx:.0f}, {cy:.0f})")
+                    check_x, check_y = self._get_check_point(bboxes[det_idx])
+                    print(f"  [ENTERED] Track {track.track_id} ENTROU na ROI no frame {frame_id} | check_point=({check_x:.0f}, {check_y:.0f})")
 
             # Verifica se saiu do campo (só marca se já entrou antes)
             if track.entered and not track.exited:
                 was_exited = track.exited
                 track.exited = self._is_exiting(bboxes[det_idx])
                 if track.exited and not was_exited:
-                    bbox = bboxes[det_idx]
-                    cx = bbox[0] + bbox[2] / 2
-                    cy = bbox[1] + bbox[3] / 2
-                    print(f"  [EXITED] Track {track.track_id} SAIU da ROI no frame {frame_id} | center=({cx:.0f}, {cy:.0f})")
+                    check_x, check_y = self._get_check_point(bboxes[det_idx])
+                    print(f"  [EXITED] Track {track.track_id} SAIU da ROI no frame {frame_id} | check_point=({check_x:.0f}, {check_y:.0f})")
 
         # Cria novos tracks para detecções não matched
         for det_idx in unmatched_dets:
@@ -419,17 +542,15 @@ class SimpleTracker:
                     was_entered = merged_track.entered
                     merged_track.entered = self._is_in_roi(bbox)
                     if merged_track.entered and not was_entered:
-                        cx = bbox[0] + bbox[2] / 2
-                        cy = bbox[1] + bbox[3] / 2
-                        print(f"  [ENTERED-MERGE] Track {merged_track.track_id} ENTROU na ROI no frame {frame_id} | center=({cx:.0f}, {cy:.0f})")
+                        check_x, check_y = self._get_check_point(bbox)
+                        print(f"  [ENTERED-MERGE] Track {merged_track.track_id} ENTROU na ROI no frame {frame_id} | check_point=({check_x:.0f}, {check_y:.0f})")
 
                 if merged_track.entered and not merged_track.exited:
                     was_exited = merged_track.exited
                     merged_track.exited = self._is_exiting(bbox)
                     if merged_track.exited and not was_exited:
-                        cx = bbox[0] + bbox[2] / 2
-                        cy = bbox[1] + bbox[3] / 2
-                        print(f"  [EXITED-MERGE] Track {merged_track.track_id} SAIU da ROI no frame {frame_id} | center=({cx:.0f}, {cy:.0f})")
+                        check_x, check_y = self._get_check_point(bbox)
+                        print(f"  [EXITED-MERGE] Track {merged_track.track_id} SAIU da ROI no frame {frame_id} | check_point=({check_x:.0f}, {check_y:.0f})")
 
                 continue  # Não cria novo track
 
@@ -466,10 +587,9 @@ class SimpleTracker:
                 new_track.add_class_vote(int(classes[det_idx]))  # Vota na classe inicial
 
                 # Debug: mostra estado inicial do track
-                cx = bbox[0] + bbox[2] / 2
-                cy = bbox[1] + bbox[3] / 2
+                check_x, check_y = self._get_check_point(bbox)
                 print(f"  [NEW TRACK] ID:{self.next_id} criado no frame {frame_id} | "
-                      f"center=({cx:.0f}, {cy:.0f}) | in_roi={in_roi} | entered={in_roi}")
+                      f"check_point=({check_x:.0f}, {check_y:.0f}) | in_roi={in_roi} | entered={in_roi}")
 
                 self.tracks.append(new_track)
                 self.next_id += 1
@@ -961,25 +1081,77 @@ class SimpleTracker:
 
         return inside
 
+    def _get_check_point(self, bbox: np.ndarray) -> Tuple[float, float]:
+        """
+        Retorna o ponto do bbox a ser usado para verificação de ROI.
+
+        Args:
+            bbox: [left, top, width, height]
+
+        Returns:
+            (x, y) do ponto de verificação
+        """
+        left, top, width, height = bbox
+
+        # X é sempre o centro horizontal
+        check_x = left + width / 2
+
+        # Y depende do offset configurado
+        # roi_check_offset: 0 = centro, 50 = metade do caminho, 100 = borda inferior
+        center_y = top + height / 2
+        bottom_y = top + height
+
+        # Calcula Y baseado no offset (porcentagem do caminho centro->bottom)
+        offset_pct = self.roi_check_offset / 100.0
+        check_y = center_y + (bottom_y - center_y) * offset_pct
+
+        return check_x, check_y
+
     def _is_in_roi(self, bbox: np.ndarray) -> bool:
         """
         Verifica se bbox está DENTRO da região de interesse (ROI).
         Se roi_polygon definido, usa verificação ponto-em-polígono.
         Caso contrário, usa margens verticais.
+
+        O ponto do bbox usado é definido por self.roi_check_offset:
+        - 0: centro do bbox
+        - 100: borda inferior central
+        - valores intermediários (ex: 70): entre centro e borda inferior
+        """
+        check_x, check_y = self._get_check_point(bbox)
+
+        # Se tem polígono definido, usa ponto-em-polígono
+        if self.roi_polygon_np is not None:
+            return self._point_in_polygon(check_x, check_y)
+
+        # Fallback: usa margens verticais (apenas X, ignora Y)
+        in_horizontal_roi = (check_x > self.entry_exit_margin_left and
+                            check_x < (self.frame_width - self.entry_exit_margin_right))
+
+        return in_horizontal_roi
+
+    def debug_roi_check(self, bbox: np.ndarray) -> dict:
+        """
+        Debug: retorna informações detalhadas sobre a verificação de ROI.
         """
         left, top, width, height = bbox
         center_x = left + width / 2
         center_y = top + height / 2
+        bottom_x = left + width / 2
+        bottom_y = top + height
 
-        # Se tem polígono definido, usa ponto-em-polígono
-        if self.roi_polygon_np is not None:
-            return self._point_in_polygon(center_x, center_y)
+        check_x, check_y = self._get_check_point(bbox)
 
-        # Fallback: usa margens verticais
-        in_horizontal_roi = (center_x > self.entry_exit_margin_left and
-                            center_x < (self.frame_width - self.entry_exit_margin_right))
+        in_roi = self._is_in_roi(bbox)
 
-        return in_horizontal_roi
+        return {
+            'bbox': [left, top, width, height],
+            'center': (center_x, center_y),
+            'bottom': (bottom_x, bottom_y),
+            'check_point_offset': self.roi_check_offset,
+            'check_point': (check_x, check_y),
+            'in_roi': in_roi
+        }
 
     def _is_in_margin(self, bbox: np.ndarray) -> bool:
         """
@@ -1026,18 +1198,18 @@ class SimpleTracker:
         Verifica se bbox SAIU da ROI (está FORA da região de interesse).
         Com polígono: está fora do polígono = saiu.
         Sem polígono: usa margens verticais.
+
+        O ponto do bbox usado é definido por self.roi_check_offset.
         """
-        left, top, width, height = bbox
-        center_x = left + width / 2
-        center_y = top + height / 2
+        check_x, check_y = self._get_check_point(bbox)
 
         # Se tem polígono, saiu = fora do polígono
         if self.roi_polygon_np is not None:
-            return not self._point_in_polygon(center_x, center_y)
+            return not self._point_in_polygon(check_x, check_y)
 
         # Fallback: margens verticais
-        exited_left = center_x < self.entry_exit_margin_left
-        exited_right = center_x > (self.frame_width - self.entry_exit_margin_right)
+        exited_left = check_x < self.entry_exit_margin_left
+        exited_right = check_x > (self.frame_width - self.entry_exit_margin_right)
 
         return exited_left or exited_right
 
@@ -1303,6 +1475,11 @@ def save_track_snapshot(track: Track, video_cap, snapshots_dir: str, video_name:
     output_path = Path(snapshots_dir) / filename
     cv2.imwrite(str(output_path), frame)
     print(f"  → Snapshot salvo: {filename}")
+
+    # No modo debug, adiciona snapshot à grade de visualização
+    if debug:
+        grid = get_snapshot_grid()
+        grid.add_snapshot(frame, track_id=track.track_id, direction=track.direction)
 
     # Retorna informações para o registro legado
     return {
@@ -1650,7 +1827,8 @@ def run_tracking(
     direction_filter: str = 'both',
     roi_polygon: List[List[int]] = None,
     debug: bool = False,
-    min_displacement: float = 50.0
+    min_displacement: float = 50.0,
+    roi_check_offset: int = 70
 ):
     """
     Executa tracking completo.
@@ -1731,7 +1909,8 @@ def run_tracking(
         entry_exit_margin_left=entry_exit_margin_left,
         entry_exit_margin_right=entry_exit_margin_right,
         allow_class_change=allow_class_change,
-        roi_polygon=roi_polygon
+        roi_polygon=roi_polygon,
+        roi_check_offset=roi_check_offset
     )
 
     # Loga configuração de margens
@@ -1830,10 +2009,8 @@ def run_tracking(
                     # FILTRO 2: Verifica se best_bbox está dentro da ROI
                     if not tracker._is_in_roi(track.best_bbox):
                         track.snapshot_saved = True  # Marca como processado (não salva)
-                        bbox = track.best_bbox
-                        cx = bbox[0] + bbox[2] / 2
-                        cy = bbox[1] + bbox[3] / 2
-                        print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                        check_x, check_y = tracker._get_check_point(track.best_bbox)
+                        print(f"[FILTRO ROI] ID:{track.track_id} | check_point=({check_x:.0f},{check_y:.0f}) FORA da ROI - NÃO SALVO")
                         continue
 
                     # FILTRO 3: Verifica filtro de direção
@@ -1857,11 +2034,6 @@ def run_tracking(
                           f"Confiança:{track.best_confidence:.3f} | Direção:{track.direction} | "
                           f"Duração:{duration} frames")
 
-                    # Se view está ativo, pausa para revisar
-                    if view:
-                        paused = True
-                        print(f"  ⏸  PAUSADO - Pressione 'p' para continuar ou ESPAÇO para próximo frame")
-
             # GATILHO 2: Salva snapshot de tracks finalizados DENTRO da ROI
             # (objetos que pararam de ser trackeados antes de sair)
             for track in tracker.last_finished_tracks:
@@ -1883,10 +2055,8 @@ def run_tracking(
                     # FILTRO 2: Verifica se best_bbox está dentro da ROI
                     if not tracker._is_in_roi(track.best_bbox):
                         track.snapshot_saved = True  # Marca como processado (não salva)
-                        bbox = track.best_bbox
-                        cx = bbox[0] + bbox[2] / 2
-                        cy = bbox[1] + bbox[3] / 2
-                        print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                        check_x, check_y = tracker._get_check_point(track.best_bbox)
+                        print(f"[FILTRO ROI] ID:{track.track_id} | check_point=({check_x:.0f},{check_y:.0f}) FORA da ROI - NÃO SALVO")
                         continue
 
                     # FILTRO 3: Verifica filtro de direção
@@ -1909,11 +2079,6 @@ def run_tracking(
                           f"Melhor frame:{track.best_frame} | Bbox:[{int(bbox[0])},{int(bbox[1])},{int(bbox[2])},{int(bbox[3])}] | "
                           f"Confiança:{track.best_confidence:.3f} | Direção:{track.direction} | "
                           f"Duração:{duration} frames")
-
-                    # Se view está ativo, pausa para revisar
-                    if view:
-                        paused = True
-                        print(f"  ⏸  PAUSADO - Pressione 'p' para continuar ou ESPAÇO para próximo frame")
                 else:
                     # Log de debug: track finalizado mas não salvou
                     duration = track.last_frame - track.first_frame + 1
@@ -1986,6 +2151,18 @@ def run_tracking(
                 # Desenha bbox
                 cv2.rectangle(frame, (left, top), (left + width, top + height), color, 2)
 
+                # Desenha ponto de verificação (check_point)
+                check_x, check_y = tracker._get_check_point(last_bbox)
+                check_x, check_y = int(check_x), int(check_y)
+                # Ponto de verificação em VERMELHO (círculo grande)
+                cv2.circle(frame, (check_x, check_y), 8, (0, 0, 255), -1)
+                # Centro em AZUL (círculo pequeno) para comparação
+                center_x = int(left + width / 2)
+                center_y = int(top + height / 2)
+                cv2.circle(frame, (center_x, center_y), 4, (255, 0, 0), -1)
+                # Linha conectando centro ao check_point
+                cv2.line(frame, (center_x, center_y), (check_x, check_y), (255, 255, 0), 1)
+
                 # Label com ID do track
                 label = f"ID:{track.track_id} cls:{track.class_id}"
                 if track.entered and not track.exited:
@@ -2011,6 +2188,14 @@ def run_tracking(
             info_text = f"Frame: {frame_id}/{num_frames} | Tracks: {len(tracker.tracks)} | Completos: {len(all_completed_tracks)}"
             cv2.putText(frame, info_text, (10, 30),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 0), 2)
+
+            # Legenda dos pontos de verificação
+            cv2.circle(frame, (15, 55), 6, (0, 0, 255), -1)
+            cv2.putText(frame, f"= Check point (offset={tracker.roi_check_offset}%)", (25, 60),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
+            cv2.circle(frame, (15, 75), 4, (255, 0, 0), -1)
+            cv2.putText(frame, "= Centro do bbox", (25, 80),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 1)
 
             # Legenda
             controls_text = "q: sair | p: pausar/retomar | ESPACO: proximo frame (quando pausado)"
@@ -2057,10 +2242,8 @@ def run_tracking(
                 # FILTRO 2: Verifica se best_bbox está dentro da ROI
                 if not tracker._is_in_roi(track.best_bbox):
                     track.snapshot_saved = True  # Marca como processado (não salva)
-                    bbox = track.best_bbox
-                    cx = bbox[0] + bbox[2] / 2
-                    cy = bbox[1] + bbox[3] / 2
-                    print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                    check_x, check_y = tracker._get_check_point(track.best_bbox)
+                    print(f"[FILTRO ROI] ID:{track.track_id} | check_point=({check_x:.0f},{check_y:.0f}) FORA da ROI - NÃO SALVO")
                     continue
 
                 # FILTRO 3: Verifica filtro de direção
@@ -2083,10 +2266,6 @@ def run_tracking(
                         track.saved_photo_path = snapshot_info['output_path']
                     track.snapshot_saved = True
                     all_tracks_with_snapshots.append(track)  # Adiciona à lista de tracks com snapshots
-                    # Se está com view ativo, pausa para revisar o snapshot
-                    if view:
-                        paused = True
-                        print(f"  ⏸  PAUSADO - Snapshot salvo. Pressione 'p' para continuar ou ESPAÇO para próximo frame")
 
             all_completed_tracks.extend(completed)
             # Só remove tracks que JÁ SAIRAM da ROI (não remove tracks ativos!)
@@ -2116,10 +2295,8 @@ def run_tracking(
             # FILTRO 2: Verifica se best_bbox está dentro da ROI
             if not tracker._is_in_roi(track.best_bbox):
                 track.snapshot_saved = True  # Marca como processado (não salva)
-                bbox = track.best_bbox
-                cx = bbox[0] + bbox[2] / 2
-                cy = bbox[1] + bbox[3] / 2
-                print(f"[FILTRO ROI] ID:{track.track_id} | best_bbox center=({cx:.0f},{cy:.0f}) FORA da ROI - NÃO SALVO")
+                check_x, check_y = tracker._get_check_point(track.best_bbox)
+                print(f"[FILTRO ROI] ID:{track.track_id} | check_point=({check_x:.0f},{check_y:.0f}) FORA da ROI - NÃO SALVO")
                 continue
 
             # FILTRO 3: Verifica filtro de direção
@@ -2154,6 +2331,10 @@ def run_tracking(
         cap_for_snapshots.release()
     if view:
         cv2.destroyAllWindows()
+
+    # Fecha janela de snapshots se estava em modo debug
+    if debug:
+        close_snapshot_grid()
 
     print(f"\n✓ Tracking completo!")
     print(f"Total de tracks válidos: {len(all_completed_tracks)}")
@@ -2224,6 +2405,8 @@ def parse_args():
     parser.add_argument('--config', type=str, help='Arquivo de configuração JSON (sobrescrito por argumentos da linha de comando)')
     parser.add_argument('--min-displacement', type=float, default=50.0,
                         help='Deslocamento mínimo em pixels para considerar veículo em movimento (filtra estacionados, default: 50)')
+    parser.add_argument('--roi-check-offset', type=int, default=70,
+                        help='Offset percentual do centro à borda inferior para verificar ROI (0=centro, 100=bottom, default: 70)')
 
     return parser.parse_args()
 
@@ -2262,6 +2445,9 @@ if __name__ == '__main__':
     frame_height = args.frame_height if args.frame_height != 1080 else config.get('frame_height', 1080)
     margin_left = args.margin_left if args.margin_left is not None else config.get('margin_left')
     margin_right = args.margin_right if args.margin_right is not None else config.get('margin_right')
+
+    # Offset de verificação ROI: CLI tem prioridade sobre config
+    roi_check_offset = args.roi_check_offset if args.roi_check_offset != 70 else config.get('roi_check_offset', 70)
 
     # Filtro de direção: CLI tem prioridade sobre config
     if args.direction_filter != 'both':
@@ -2321,6 +2507,12 @@ if __name__ == '__main__':
 
     print(f"Duração mínima: {args.min_frames} frames")
     print(f"Deslocamento mínimo: {args.min_displacement}px (filtra veículos estacionados)")
+    if roi_check_offset == 0:
+        print(f"Ponto de verificação ROI: CENTRO do bbox (offset=0%)")
+    elif roi_check_offset == 100:
+        print(f"Ponto de verificação ROI: BORDA INFERIOR do bbox (offset=100%)")
+    else:
+        print(f"Ponto de verificação ROI: offset={roi_check_offset}% (entre centro e borda inferior)")
     print(f"Salvar snapshots: {'Sim' if args.save_snapshots else 'Não'}")
     print(f"Visualização: {'Sim' if args.view else 'Não'}")
     print("=" * 70 + "\n")
@@ -2344,7 +2536,8 @@ if __name__ == '__main__':
         direction_filter=direction_filter,
         roi_polygon=roi_polygon,
         debug=args.debug,
-        min_displacement=args.min_displacement
+        min_displacement=args.min_displacement,
+        roi_check_offset=roi_check_offset
     )
 
     print("\n" + "=" * 70)
