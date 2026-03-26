@@ -1,9 +1,9 @@
 services:
   tracking:
     build: .
-    image: vehicle-tracking-deepsort:latest
-    container_name: vehicle-tracking
-    hostname: trackingdeepsorter
+    image: vehicle-capture-noturna:latest
+    container_name: vehicle-capture-noite
+    hostname: capturenoturna
 
     volumes:
       - /nfs:/nfs

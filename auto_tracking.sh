@@ -14,7 +14,6 @@ OUTPUT_DIR="${BASE_DIR}/output"
 CONFIGS_DIR="${BASE_DIR}/configs"
 
 # Configurações
-MIN_FRAMES="${MIN_FRAMES:-5}"
 WATCH_INTERVAL="${WATCH_INTERVAL:-30}"
 MAX_PARALLEL="${MAX_PARALLEL:-4}"  # Máximo de processos em paralelo
 
@@ -23,7 +22,7 @@ log() {
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"
 }
 
-log "=== Iniciando sistema de tracking automático ==="
+log "=== Iniciando sistema de captura noturna ==="
 log "Base: ${BASE_DIR}"
 log "Detections: ${DETECTIONS_DIR}"
 log "Videos: ${VIDEOS_DIR}"
@@ -42,12 +41,11 @@ process_video() {
     log "[${basename}] Iniciando processamento..."
 
     # Monta comando (caminhos absolutos reais)
-    python3 src/tracking_deepsort.py \
+    python3 src/captura_noturna.py \
         --detections "${blobs_file}" \
         --video-source "${video_file}" \
         ${config_file:+--config "${config_file}"} \
         --save-snapshots \
-        --min-frames ${MIN_FRAMES} \
         2>&1 | sed "s/^/[${basename}] /"
 
     local exit_code=$?
@@ -81,7 +79,7 @@ while true; do
 
         # Verifica se já foi processado
         if [ -f "${OUTPUT_DIR}/${basename}.done" ] || \
-           [ -f "${OUTPUT_DIR}/${basename}_tracks.csv" ]; then
+           [ -f "${OUTPUT_DIR}/${basename}_capturas.csv" ]; then
             continue  # Já processado
         fi
 
