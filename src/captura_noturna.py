@@ -25,6 +25,7 @@ from typing import List, Tuple, Optional, Dict
 
 from tracking_deepsort import (
     Track,
+    SnapshotGrid,
     load_detections,
     save_track_snapshot,
     generate_legacy_json,
@@ -316,6 +317,7 @@ def run_night_capture(
     buffer_ttl: int = 30,
     save_snapshots: bool = False,
     debug: bool = False,
+    view: bool = False,
     direction_mapping: Optional[Dict[str, str]] = None,
     direction_filter: str = "both",
     min_detections: int = 1,
@@ -334,6 +336,7 @@ def run_night_capture(
         buffer_ttl: Frames antes de expirar entrada do buffer
         save_snapshots: Se True, salva fotos dos veículos capturados
         debug: Se True, desenha marcações nas imagens salvas
+        view: Se True, mostra visualização em tempo real com OpenCV
         direction_mapping: Mapeamento de direções (ex: {"left_to_right": "AB"})
         direction_filter: Filtro de direção ("both", "left-to-right", "right-to-left", ou mapeado)
         min_detections: Mínimo de detecções para considerar captura válida
@@ -348,7 +351,7 @@ def run_night_capture(
         return
 
     # Nomes das colunas de features (128 dimensões)
-    feature_cols = [c for c in df.columns if c.startswith("feat_")]
+    feature_cols = [c for c in df.columns if c.startswith("feature_")]
     has_features = len(feature_cols) > 0
 
     if not has_features:
@@ -374,16 +377,31 @@ def run_night_capture(
         Path(snapshots_dir).mkdir(parents=True, exist_ok=True)
         print(f"Fotos serão salvas em: {snapshots_dir}")
 
-    # Abre vídeo para snapshots
+    # Abre vídeo para snapshots e/ou visualização
     cap = None
-    if save_snapshots:
+    if save_snapshots or view:
         cap = cv2.VideoCapture(video_source)
         if not cap.isOpened():
             print(f"ERRO: Não foi possível abrir vídeo: {video_source}")
             cap = None
+            view = False
+
+    # Vídeo separado para visualização (para não interferir com seek dos snapshots)
+    cap_view = None
+    if view:
+        cap_view = cv2.VideoCapture(video_source)
+        if not cap_view.isOpened():
+            print(f"ERRO: Não foi possível abrir vídeo para visualização: {video_source}")
+            cap_view = None
+            view = False
 
     all_captures: List[CaptureEntry] = []
     all_tracks_with_snapshots: List[Track] = []
+
+    # Grade de snapshots para visualização (2x3 = últimos 6 veículos)
+    snapshot_grid = None
+    if view:
+        snapshot_grid = SnapshotGrid()
 
     # Agrupa detecções por frame
     grouped = df.groupby("frame_id")
@@ -412,6 +430,74 @@ def run_night_capture(
 
             expired = capture.process_frame(frame_id, bboxes, confs, classes, features)
 
+        # Visualização em tempo real
+        if view and cap_view is not None:
+            cap_view.set(cv2.CAP_PROP_POS_FRAMES, frame_id)
+            ret, frame = cap_view.read()
+            if ret:
+                # Redimensiona se necessário
+                h, w = frame.shape[:2]
+                if w != frame_width:
+                    frame = cv2.resize(frame, (frame_width, frame_height))
+
+                # Desenha a faixa de captura (strip) - duas linhas verticais azuis
+                cv2.line(frame, (strip_x_min, 0), (strip_x_min, frame_height), (255, 100, 0), 1)
+                cv2.line(frame, (strip_x_max, 0), (strip_x_max, frame_height), (255, 100, 0), 1)
+                # Overlay semi-transparente na strip
+                overlay = frame.copy()
+                cv2.rectangle(overlay, (strip_x_min, 0), (strip_x_max, frame_height), (255, 100, 0), -1)
+                cv2.addWeighted(overlay, 0.1, frame, 0.9, 0, frame)
+
+                # Desenha detecções do frame atual
+                if frame_id in grouped.groups:
+                    frame_df = grouped.get_group(frame_id)
+                    for _, row in frame_df.iterrows():
+                        x = int(row["bbox_left"])
+                        y = int(row["bbox_top"])
+                        w_box = int(row["bbox_width"])
+                        h_box = int(row["bbox_height"])
+                        center_x = x + w_box // 2
+
+                        # Verde = dentro da strip, Branco = fora
+                        if strip_x_min <= center_x <= strip_x_max:
+                            cor = (0, 255, 0)
+                        else:
+                            cor = (180, 180, 180)
+
+                        cv2.rectangle(frame, (x, y), (x + w_box, y + h_box), cor, 2)
+                        conf = float(row["confidence"])
+                        cls = int(row["class_id"])
+                        cv2.putText(frame, f"c{cls} {conf:.2f}", (x, y - 5),
+                                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, cor, 1)
+
+                # Info do buffer e contagem no canto superior
+                cv2.putText(frame, f"Frame: {frame_id}/{num_frames}", (10, 20),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                cv2.putText(frame, f"Buffer: {len(capture.buffer)}", (10, 40),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                cv2.putText(frame, f"Capturas: {len(all_captures)}", (10, 60),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
+                cv2.putText(frame, f"Strip: [{strip_x_min}-{strip_x_max}]", (10, 80),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 100, 0), 1)
+
+                # Mostra entradas ativas do buffer na lateral direita
+                for buf_idx, buf_entry in enumerate(capture.buffer):
+                    buf_y = 20 + buf_idx * 15
+                    if buf_y > frame_height - 10:
+                        break
+                    age = frame_id - buf_entry.last_frame
+                    cv2.putText(frame, f"ID:{buf_entry.capture_id} c{buf_entry.class_id} age:{age}",
+                                (frame_width - 180, buf_y),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 200, 200), 1)
+
+                cv2.imshow("Captura Noturna", frame)
+                key = cv2.waitKey(1) & 0xFF
+                if key == 27:  # ESC para sair
+                    print("\n[VIEW] Interrompido pelo usuário (ESC)")
+                    break
+                elif key == ord(' '):  # Espaço para pausar
+                    cv2.waitKey(0)
+
         # Processa entradas expiradas
         for entry in expired:
             if len(entry.all_detections) < min_detections:
@@ -439,8 +525,28 @@ def run_night_capture(
                 snapshot_info = save_track_snapshot(track, cap, snapshots_dir, video_name=video_name, debug=debug)
                 if snapshot_info:
                     track.saved_photo_path = snapshot_info["output_path"]
+
+                    # Mostra na grade de visualização
+                    if snapshot_grid is not None:
+                        snap_img = cv2.imread(snapshot_info["output_path"])
+                        if snap_img is not None:
+                            snapshot_grid.add_snapshot(snap_img, track_id=entry.capture_id, direction=track.direction)
+
                 track.snapshot_saved = True
                 all_tracks_with_snapshots.append(track)
+            elif view and snapshot_grid is not None and cap is not None:
+                # Sem --save-snapshots mas com --view: extrai frame pra mostrar na grade
+                cap.set(cv2.CAP_PROP_POS_FRAMES, track.best_frame)
+                ret_snap, frame_snap = cap.read()
+                if ret_snap:
+                    bx = track.best_bbox
+                    x1 = max(0, int(bx[0]))
+                    y1 = max(0, int(bx[1]))
+                    x2 = int(bx[0] + bx[2])
+                    y2 = int(bx[1] + bx[3])
+                    crop = frame_snap[y1:y2, x1:x2]
+                    if crop.size > 0:
+                        snapshot_grid.add_snapshot(crop, track_id=entry.capture_id, direction=track.direction)
 
         # Progresso a cada 500 frames
         if frame_id > 0 and frame_id % 500 == 0:
@@ -472,12 +578,39 @@ def run_night_capture(
             snapshot_info = save_track_snapshot(track, cap, snapshots_dir, video_name=video_name, debug=debug)
             if snapshot_info:
                 track.saved_photo_path = snapshot_info["output_path"]
+
+                # Mostra na grade de visualização
+                if snapshot_grid is not None:
+                    snap_img = cv2.imread(snapshot_info["output_path"])
+                    if snap_img is not None:
+                        snapshot_grid.add_snapshot(snap_img, track_id=entry.capture_id, direction=track.direction)
+
             track.snapshot_saved = True
             all_tracks_with_snapshots.append(track)
+        elif view and snapshot_grid is not None and cap is not None:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, track.best_frame)
+            ret_snap, frame_snap = cap.read()
+            if ret_snap:
+                bx = track.best_bbox
+                x1 = max(0, int(bx[0]))
+                y1 = max(0, int(bx[1]))
+                x2 = int(bx[0] + bx[2])
+                y2 = int(bx[1] + bx[3])
+                crop = frame_snap[y1:y2, x1:x2]
+                if crop.size > 0:
+                    snapshot_grid.add_snapshot(crop, track_id=entry.capture_id, direction=track.direction)
 
-    # Fecha vídeo
+    # Fecha vídeos
     if cap is not None:
         cap.release()
+    if cap_view is not None:
+        cap_view.release()
+    if snapshot_grid is not None:
+        # Mantém a grade aberta até o usuário apertar uma tecla
+        print("\n[VIEW] Pressione qualquer tecla na janela para fechar...")
+        cv2.waitKey(0)
+        snapshot_grid.close()
+    cv2.destroyAllWindows()
 
     # Resultado
     print(f"\n✓ Captura noturna completa!")
@@ -553,6 +686,7 @@ def parse_args():
     parser.add_argument("--direction-filter", type=str, choices=["left-to-right", "right-to-left", "both"], default="both",
                         help="Filtrar por sentido de deslocamento (default: both)")
     parser.add_argument("--min-detections", type=int, default=1, help="Mínimo de detecções para considerar captura válida (default: 1)")
+    parser.add_argument("--view", action="store_true", help="Visualização em tempo real com OpenCV (ESC=sair, Espaço=pausar)")
     parser.add_argument("--debug", action="store_true", help="Modo debug: desenha marcações nas imagens salvas")
     parser.add_argument("--save-snapshots", action="store_true", help="Salvar snapshots dos veículos capturados")
     parser.add_argument("--frame-width", type=int, default=640, help="Largura do frame (default: 640)")
@@ -632,6 +766,7 @@ if __name__ == "__main__":
         buffer_ttl=buffer_ttl,
         save_snapshots=args.save_snapshots,
         debug=args.debug,
+        view=args.view,
         direction_mapping=direction_mapping,
         direction_filter=direction_filter,
         min_detections=args.min_detections,
