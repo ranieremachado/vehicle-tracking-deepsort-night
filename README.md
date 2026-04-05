@@ -2,6 +2,8 @@
 
 Sistema de rastreamento de veículos usando algoritmo DeepSORT para processar detecções YOLOv5 pré-computadas.
 
+python src/captura_noturna.py --detections 000009.dav.blobs --video-source 000009.dav --view  --save-snapshots   --strip-x-min 320 --strip-x-max 400
+
 ## Características
 
 - ✅ Rastreamento multi-objeto com re-identificação
