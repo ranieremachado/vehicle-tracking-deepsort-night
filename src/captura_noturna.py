@@ -400,6 +400,8 @@ def run_night_capture(
 
     # Grade de snapshots para visualização (2x3 = últimos 6 veículos)
     snapshot_grid = None
+    # Delay entre frames em ms (controlável com setas cima/baixo)
+    view_delay = 1
     if view:
         snapshot_grid = SnapshotGrid()
 
@@ -412,10 +414,16 @@ def run_night_capture(
     print(f"Buffer TTL: {buffer_ttl} frames")
     print()
 
+    # Frames que possuem detecções (ordenados)
+    frames_with_detections = sorted(grouped.groups.keys())
+
     for frame_id in range(num_frames):
         if frame_id not in grouped.groups:
-            # Frame sem detecções → só expira buffer
-            expired = capture.process_frame(frame_id, np.array([]), np.array([]), np.array([]), np.array([]))
+            # Frame sem detecções → só expira buffer (sem processar visual)
+            if len(capture.buffer) > 0:
+                expired = capture.process_frame(frame_id, np.array([]), np.array([]), np.array([]), np.array([]))
+            else:
+                continue
         else:
             frame_df = grouped.get_group(frame_id)
 
@@ -479,6 +487,8 @@ def run_night_capture(
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 255), 1)
                 cv2.putText(frame, f"Strip: [{strip_x_min}-{strip_x_max}]", (10, 80),
                             cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 100, 0), 1)
+                cv2.putText(frame, f"Delay: {view_delay}ms (+/- para ajustar)", (10, 100),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (200, 200, 200), 1)
 
                 # Mostra entradas ativas do buffer na lateral direita
                 for buf_idx, buf_entry in enumerate(capture.buffer):
@@ -491,12 +501,18 @@ def run_night_capture(
                                 cv2.FONT_HERSHEY_SIMPLEX, 0.35, (0, 200, 200), 1)
 
                 cv2.imshow("Captura Noturna", frame)
-                key = cv2.waitKey(1) & 0xFF
+                key = cv2.waitKey(view_delay) & 0xFF
                 if key == 27:  # ESC para sair
                     print("\n[VIEW] Interrompido pelo usuário (ESC)")
                     break
                 elif key == ord(' '):  # Espaço para pausar
                     cv2.waitKey(0)
+                elif key == ord('+') or key == ord('='):  # + mais lento
+                    view_delay = min(view_delay + 50, 2000)
+                    print(f"[VIEW] Delay: {view_delay}ms")
+                elif key == ord('-'):  # - mais rápido
+                    view_delay = max(view_delay - 50, 1)
+                    print(f"[VIEW] Delay: {view_delay}ms")
 
         # Processa entradas expiradas
         for entry in expired:
